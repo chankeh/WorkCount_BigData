@@ -265,6 +265,23 @@ class CalculationTests(unittest.TestCase):
         self.assertEqual(sheet["AA3"].value, sheet["AA12"].value)
         self.assertEqual(sheet["AF3"].value, sheet["AF12"].value)
 
+    def test_september_narrow_week_group_preserves_dates_and_hours(self):
+        from openpyxl import load_workbook
+
+        base = {"semester": "2026-2027-1", "employee_id": "1"}
+        months = [{**base, "month_key": "9月"}]
+        slots = [(21, 4, 1), (22, 4, 2), (23, 4, 3), (25, 4, 5), (28, 5, 1)]
+        events = [dict(base, event_date=f"2026-09-{day}", academic_week=week,
+                       weekday=weekday, course="课程A", class_name="班级A", student_count=50,
+                       periods="1-2", hours=2, category="theory") for day, week, weekday in slots]
+        raw = app.exact_personal_hours_xlsx("1", "教师", base["semester"], months, events)
+        sheet = load_workbook(io.BytesIO(raw))["9月"]
+        self.assertEqual(sheet["V4"].value, "周一/周三")
+        self.assertEqual(sheet["W4"].value, "周二/周五")
+        self.assertEqual(sheet["V5"].value, "09/21 1-2,09/23 1-2,09/28 1-2")
+        self.assertEqual(sheet["W5"].value, "09/22 1-2,09/25 1-2")
+        self.assertEqual(sheet["X5"].value, "=2+2+2+2+2")
+
     def test_fall_personal_hours_removes_template_holiday_notes(self):
         from openpyxl import load_workbook
 

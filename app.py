@@ -1010,12 +1010,17 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
             required_days = {int(event["weekday"]) for event in events if event["academic_week"] in assigned}
             if len(present_weekdays) > len(day_cols) or not required_days.issubset(present_weekdays):
                 present_weekdays = sorted(required_days)
-            if len(present_weekdays) > len(day_cols):
-                raise AppError(f"{month}{week_label}上课天数超过模板列数，无法完整展示每日明细", "PERSONAL_TEMPLATE_OVERFLOW", 422)
-            for col, weekday in zip(day_cols, present_weekdays):
-                weekday_columns[(position, weekday)] = col
-                ws[f"{col}4"] = f"周{'一二三四五六日'[weekday-1]}"
-                ws[f"{col}13"] = f"周{'一二三四五六日'[weekday-1]}"
+            # Share narrow columns across weekdays, retaining the actual date
+            # on every entry when a column represents multiple days.
+            for i, col in enumerate(day_cols):
+                days = present_weekdays[i::len(day_cols)]
+                if not days:
+                    continue
+                for weekday in days:
+                    weekday_columns[(position, weekday)] = col
+                heading = "/".join(f"周{'一二三四五六日'[day-1]}" for day in days)
+                ws[f"{col}4"] = heading
+                ws[f"{col}13"] = heading
         grouped = {"theory": {}, "practice": {}}
         for event in events:
             key = (event["course"], event["class_name"], event["student_count"])
@@ -1042,7 +1047,7 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                         # count every underlying event.
                         existing = [part.strip() for part in str(cell.value or "").split(",") if part.strip()]
                         label = event["periods"]
-                        if slot == len(layout) - 1 and len(weeks) > len(layout):
+                        if (slot == len(layout) - 1 and len(weeks) > len(layout)) or "/" in ws[f"{col}4"].value:
                             label = f"{event['event_date'][5:].replace('-', '/')} {label}"
                         if label not in existing:
                             existing.append(label)
