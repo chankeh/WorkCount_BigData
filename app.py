@@ -862,8 +862,14 @@ def chinese_week(week: int) -> str:
         text = "十"
     elif week < 20:
         text = "十" + digits[week - 10]
-    else:
+    elif week < 30:
         text = "二十" + (digits[week - 20] if week > 20 else "")
+    elif week < 40:
+        text = "三十" + (digits[week - 30] if week > 30 else "")
+    else:
+        # Academic weeks beyond 39 are not expected; keep the sheet readable
+        # instead of crashing on out-of-range platform data.
+        text = str(week)
     return f"第{text}周"
 
 
@@ -1181,7 +1187,7 @@ def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str,
             practice_ws.cell(index,24).value=item["weeks"]
             practice_ws.cell(index,25).value=f"=X{index}*V{index}*0.5"
         elif item["kind"] == "thesis":
-            practice_ws.cell(index,26).value="本科" if item["practice_coeff"] >= 1 else "专科"; practice_ws.cell(index,27).value=item["practice_coeff"]; practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]; practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AA{index}<1,AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
+            practice_ws.cell(index,26).value="本科" if item["practice_coeff"] >= 1 else "专科"; practice_ws.cell(index,27).value=item["practice_coeff"]; practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]; practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AND(AA{index}<1,AC{index}>0),AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
         elif item["kind"] == "defense":
             practice_ws.cell(index,33).value=item["course"]; practice_ws.cell(index,34).value=item["student_count"]; practice_ws.cell(index,35).value=item["instructors"]; practice_ws.cell(index,36).value=f"=AH{index}/AI{index}"
         elif item["kind"] == "social":
@@ -1308,7 +1314,7 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
         elif item["kind"] == "thesis":
             practice_ws.cell(index,26).value="本科" if item["practice_coeff"] >= 1 else "专科"; practice_ws.cell(index,27).value=item["practice_coeff"]
             practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]
-            practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AA{index}<1,AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
+            practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AND(AA{index}<1,AC{index}>0),AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
         elif item["kind"] == "defense":
             practice_ws.cell(index,33).value=item["course"]; practice_ws.cell(index,34).value=item["student_count"]; practice_ws.cell(index,35).value=item["instructors"]
             practice_ws.cell(index,36).value=f"=20*AH{index}/60*3/AI{index}"

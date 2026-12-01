@@ -310,5 +310,23 @@ class CalculationTests(unittest.TestCase):
         self.assertEqual(sheet["R4"].value, 17)
         self.assertEqual(sheet["S4"].value, "=Q4*R4-1")
 
+    def test_thesis_export_formula_matches_calculation_when_weeks_missing(self):
+        from openpyxl import load_workbook
+
+        item = app.calculate({"kind":"thesis", "employee_id":"1", "employee_name":"教师", "semester":"2025-2026-2", "course":"毕业设计", "class_name":"班级A", "course_code":"X", "student_count":8, "total_hours":0, "experiment_hours":0, "experiment_students":0, "category_coeff":1, "repeat_coeff":1, "course_coeff":1, "online_coeff":1, "practice_coeff":0.3, "weeks":0, "instructors":1, "enterprise_coeff":1, "manual_workload":0, "source":"test"})
+        self.assertEqual(item["workload"], 2.4)
+        raw = app.exact_workload_xlsx([item], "1", "教师", "2025-2026-2")
+        sheet = load_workbook(io.BytesIO(raw), data_only=False)["实践工作量"]
+        self.assertEqual(sheet["AE6"].value, "=AA6*AB6*IF(AND(AA6<1,AC6>0),AC6,1)/AD6")
+        budget = load_workbook(io.BytesIO(app.exact_budget_xlsx([item], [], "1", "教师", "2025-2026-2")), data_only=False)["实践工作量"]
+        self.assertEqual(budget["AE13"].value, "=AA13*AB13*IF(AND(AA13<1,AC13>0),AC13,1)/AD13")
+
+    def test_chinese_week_handles_extended_ranges(self):
+        self.assertEqual(app.chinese_week(20), "第二十周")
+        self.assertEqual(app.chinese_week(25), "第二十五周")
+        self.assertEqual(app.chinese_week(30), "第三十周")
+        self.assertEqual(app.chinese_week(36), "第三十六周")
+        self.assertEqual(app.chinese_week(41), "第41周")
+
 
 if __name__ == "__main__": unittest.main()
