@@ -280,7 +280,25 @@ class CalculationTests(unittest.TestCase):
             self.assertNotIn("清明节", text)
             self.assertNotIn("劳动节", text)
             self.assertNotIn("端午节", text)
-            self.assertEqual(sheet["A21"].value, "备注：课程、周次和上课日期均依据青果教学安排生成。")
+            self.assertIn("每周每天上报上课时间", sheet["A21"].value)
+            self.assertIn("国庆节：10月1日至10月7日放假", sheet["A22"].value)
+            self.assertEqual(sheet["A1"].value, f"         人工智能学院       教师{sheet.title}申报工作量表")
+
+    def test_spring_personal_hours_keeps_template_notes(self):
+        from openpyxl import load_workbook
+
+        months = [
+            {"semester":"2025-2026-2", "employee_id":"1", "employee_name":"教师", "college":"人工智能学院", "department":"大数据教研室", "month_key":month, "theory_hours":0, "practice_hours":0}
+            for month in ("3月", "4月", "5月", "6-7月")
+        ]
+        events = [{"semester":"2025-2026-2", "employee_id":"1", "employee_name":"教师", "event_date":"2026-04-06", "academic_week":5, "weekday":1, "course":"课程A", "class_name":"班级A", "student_count":50, "periods":"1-2", "hours":2, "category":"theory", "source":"平台:教学安排"}]
+        raw = app.exact_personal_hours_xlsx("1", "教师", "2025-2026-2", months, events)
+        workbook = load_workbook(io.BytesIO(raw), data_only=False)
+        template = load_workbook(app.TEMPLATES / "个人学时统计表模板.xlsx")
+        for export_sheet, template_sheet in zip(workbook.worksheets[1:], template.worksheets[1:]):
+            for row_number in range(21, 26):
+                self.assertEqual(export_sheet[f"A{row_number}"].value, template_sheet[f"A{row_number}"].value)
+            self.assertEqual(export_sheet["A1"].value, f"         人工智能学院       教师{export_sheet.title}申报工作量表")
 
     def test_qingguo_no_practice_record_does_not_invent_workload(self):
         html = "<html><body><div>山东工程职业技术大学教师指导实践环节</div><div>没有检索到记录!</div></body></html>"

@@ -948,15 +948,23 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
         ws = workbook[old_name]
         if ws.title != month:
             ws.title = month
-        # The supplied template contains fixed spring-holiday notes. They are
-        # not Qingguo data and become actively misleading in a fall export.
-        # Keep one provenance note and remove every hard-coded calendar note.
-        for row_number in range(21, min(ws.max_row, 25) + 1):
-            for column in range(1, ws.max_column + 1):
-                cell_obj = ws.cell(row_number, column)
-                if cell_obj.__class__.__name__ != "MergedCell":
-                    cell_obj.value = None
-        ws["A21"] = "备注：课程、周次和上课日期均依据青果教学安排生成。"
+        # The template title keeps two blanks ("学院（部）" and "教师") plus the
+        # template month; filings require both filled and the month must match
+        # the renamed sheet (fall sheets reuse the spring template layout).
+        ws["A1"] = f"         {first.get('college', '')}       {employee_name}{month}申报工作量表"
+        # The template's note block must survive the export: note 1 is the
+        # school's mandatory filing instruction (period format 1-2, 3-4, ...).
+        # Notes 2-5 hold the spring semester calendar, which matches spring
+        # exports as-is. For fall exports the spring calendar would mislead,
+        # so notes 2-5 are replaced by the National Day holiday note that
+        # matches the schedule-event filter.
+        if is_fall:
+            ws["A22"] = "      2.国庆节：10月1日至10月7日放假，共7天。"
+            for row_number in (23, 24, 25):
+                for column in range(1, ws.max_column + 1):
+                    cell_obj = ws.cell(row_number, column)
+                    if cell_obj.__class__.__name__ != "MergedCell":
+                        cell_obj.value = None
         for row_number in list(range(5, 11)) + list(range(14, 21)):
             for column in range(1, ws.max_column + 1):
                 cell_obj = ws.cell(row_number, column)
