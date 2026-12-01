@@ -902,7 +902,7 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     summary sheet with instructions row, data row and approval row."""
     from collections import defaultdict
     from calendar import monthrange
-    from openpyxl.utils import get_column_letter as letter
+    from openpyxl.utils import get_column_letter as letter, column_index_from_string
     from openpyxl.styles import Alignment, Border, Font, Side
 
     THEORY_ROWS, PRACTICE_ROWS = range(6, 13), range(15, 21)
@@ -964,8 +964,23 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                     ws.merge_cells(start_row=r, start_column=first, end_row=r, end_column=col - 1)
                 ws.cell(r, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
                 ws.cell(r, col, chinese_week(week))
+            ws.cell(5, col, '共多少节')
             week_groups.append((week, days, col))
             col += 1
+        # Widen date columns so the merged range label stays readable, matching
+        # the filed reference where short groups get wider columns.
+        for week, days, subtotal in week_groups:
+            label = f'{month}月{days[0].day}日--{month}月{days[-1].day}日'
+            need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
+            per = max(5.7, round(need / len(days) + 0.7, 1))
+            for d in days:
+                ws.column_dimensions[letter(columns[d])].width = per
+            ws.column_dimensions[letter(subtotal)].width = 9.7
+        ws.column_dimensions[letter(col)].width = 13.7
+        ws.column_dimensions[letter(col + 1)].width = 12.7
+        ws.column_dimensions['A'].width = 26
+        ws.column_dimensions['B'].width = 26
+        ws.column_dimensions['C'].width = 6
         monthly, overall = letter(col), letter(col + 1)
         monthly_columns[name] = monthly
         last = col + 1
@@ -1002,11 +1017,18 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         ws['A22'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节，例如：1-2、3-4、5-6、5-7等）。'
         ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
         ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
-        ws[f'D30'] = '理论'; ws['E30'] = '实践'
-        ws[f'D31'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and d.month == month and d.year == y)
-        ws[f'E31'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and d.month == month and d.year == y)
-        for i in range(1, last + 1):
-            ws.column_dimensions[letter(i)].width = 26 if i in (1, 2) else 12
+        # The filed reference keeps the month tail (theory/practice totals) at
+        # a fixed position per month sheet; replicate those coordinates.
+        tail_col, tail_row = {'9月': ('D', 30), '10月': ('H', 29), '11月': ('J', 33), '12月': ('I', 29), '1月': ('G', 28)}[name]
+        ws[f'{tail_col}{tail_row}'] = '理论'
+        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row}'] = '实践'
+        ws[f'{tail_col}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and d.month == month and d.year == y)
+        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and d.month == month and d.year == y)
+        ws.merge_cells('A28:F28')
+        if len(week_groups):
+            ws.merge_cells(start_row=3, start_column=4, end_row=3, end_column=week_groups[-1][2])
+        for row_index in range(1, 35):
+            ws.row_dimensions[row_index].height = 25.5 if row_index <= 2 else 15
         ws.sheet_properties.pageSetUpPr.fitToPage = True
         ws.page_setup.orientation = 'landscape'
         ws.page_setup.fitToWidth = 1
@@ -1037,6 +1059,12 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     summary['B17'] = '统计人：'
     summary['G17'] = '审核人：'
     summary['P17'] = '院（部）领导审批：'
+    # Summary layout is fixed (A-R): copy the filed reference's column widths
+    # and row heights so nothing is squeezed or misaligned.
+    for col_letter, width in {'A': 3.7, 'E': 10.7, 'F': 7.7, 'P': 12.7, 'R': 8.7}.items():
+        summary.column_dimensions[col_letter].width = width
+    for r in range(1, 18):
+        summary.row_dimensions[r].height = {1: 20.25, 6: 27.0, 7: 27.0, 8: 27.0, 9: 27.0, 10: 27.0, 11: 27.0, 12: 27.0, 13: 27.0, 14: 27.0}.get(r, 11.25)
     side = Side(style='thin', color='000000')
     for sheet in workbook:
         for row in sheet.iter_rows():
@@ -1045,10 +1073,6 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                 cell.font = Font(name='宋体', size=14 if cell.row == 1 else 10, bold=cell.row == 1)
                 if cell.row >= 3 or sheet is not summary:
                     cell.border = Border(left=side, right=side, top=side, bottom=side)
-        if sheet is summary:
-            sheet.row_dimensions[1].height = 28
-            for r in (2, 3, 4):
-                sheet.row_dimensions[r].height = 20
     validate_export_formulas(workbook)
     output = io.BytesIO()
     workbook.save(output)
