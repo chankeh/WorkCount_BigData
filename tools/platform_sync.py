@@ -335,6 +335,9 @@ def parse_schedule_events(html, year, term, employee_id, employee_name):
             for week in data["weeks"]:
                 event_date=start+timedelta(days=(week-1)*7+weekday-1)
                 if is_national_day_holiday(event_date): continue
+                # The school calendar note also suspends teaching on New Year's
+                # Day (Jan 1-3); Qingguo kept publishing the Friday lesson.
+                if event_date.month == 1 and event_date.day <= 3: continue
                 # The school's 2025-26 spring filing calendar explicitly suspends
                 # teaching for Qingming, sports days/Labour Day and Dragon Boat.
                 if semester == "2025-2026-2" and (

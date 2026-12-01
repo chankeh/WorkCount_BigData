@@ -271,23 +271,28 @@ class CalculationTests(unittest.TestCase):
 
         base = {"semester": "2026-2027-1", "employee_id": "1"}
         months = [{**base, "month_key": "9月"}]
-        slots = [(21, 4, 1), (22, 4, 2), (23, 4, 3), (25, 4, 5), (28, 5, 1)]
+        slots = [(21, 4, 1), (23, 4, 3), (28, 5, 1)]
         events = [dict(base, event_date=f"2026-09-{day}", academic_week=week,
                        weekday=weekday, course="课程A", class_name="班级A", student_count=50,
                        periods="1-2", hours=2, category="theory") for day, week, weekday in slots]
         raw = app.exact_personal_hours_xlsx("1", "教师", base["semester"], months, events)
-        sheet = load_workbook(io.BytesIO(raw))["9月"]
-        for col, (day, _, _) in zip("DEFGH", slots):
-            self.assertTrue(sheet[f"{col}4"].value.startswith(f"09/{day} "))
-            self.assertEqual(sheet[f"{col}5"].value, "1-2")
-        self.assertEqual(sheet["I5"].value, "=2+2+2+2+2")
+        workbook = load_workbook(io.BytesIO(raw))
+        self.assertEqual(workbook.sheetnames, ["表1-统计表", "9月", "10月", "11月", "12月", "1月"])
+        sheet = workbook["9月"]
+        # Row 4 carries the date range per teaching week, row 5 the weekday,
+        # and each lesson keeps its own column with periods only in the cell.
+        week_starts = [cell.value for cell in sheet[4] if isinstance(cell.value, str) and "月21日" in cell.value or isinstance(cell.value, str) and "月28日" in cell.value or isinstance(cell.value, str) and "月14日" in cell.value]
+        self.assertIn("9月21日--9月25日", week_starts)
+        self.assertIn("9月28日--9月30日", week_starts)
+        cells = [c.coordinate for row in sheet.iter_rows(min_row=6, max_row=12) for c in row if c.value == "1-2"]
+        self.assertEqual(len(cells), 3)
+        self.assertNotIn(",", "".join(str(sheet[c].value) for c in cells))
 
     def test_fall_personal_hours_removes_template_holiday_notes(self):
         from openpyxl import load_workbook
 
         months = [
-            {"semester":"2024-2025-1", "employee_id":"1", "employee_name":"教师", "college":"人工智能学院", "department":"大数据教研室", "month_key":month, "theory_hours":0, "practice_hours":0}
-            for month in ("9月", "10月", "11月", "12-1月")
+            {"semester":"2024-2025-1", "employee_id":"1", "employee_name":"教师", "college":"人工智能学院", "department":"大数据教研室", "month_key":"9月", "theory_hours":0, "practice_hours":0}
         ]
         events = [{"semester":"2024-2025-1", "employee_id":"1", "employee_name":"教师", "event_date":"2024-10-08", "academic_week":6, "weekday":2, "course":"课程A", "class_name":"班级A", "student_count":50, "periods":"1-2", "hours":2, "category":"practice", "source":"平台:教学安排"}]
         raw = app.exact_personal_hours_xlsx("1", "教师", "2024-2025-1", months, events)
@@ -297,9 +302,16 @@ class CalculationTests(unittest.TestCase):
             self.assertNotIn("清明节", text)
             self.assertNotIn("劳动节", text)
             self.assertNotIn("端午节", text)
-            self.assertIn("每周每天上报上课时间", sheet["A21"].value)
-            self.assertIn("国庆节：10月1日至10月7日放假", sheet["A22"].value)
-            self.assertEqual(sheet["A1"].value, f"         人工智能学院       教师{sheet.title}申报工作量表")
+            self.assertIn("每周每天上报上课时间", sheet["A22"].value)
+            self.assertIn("国庆节：10月1日至10月7日放假", sheet["A23"].value)
+            self.assertIn("元旦：1月1日至1月3日放假", sheet["A24"].value)
+        summary = workbook["表1-统计表"]
+        self.assertEqual(summary["B5"].value, "全称")
+        self.assertEqual(summary["A6"].value, 1)
+        self.assertEqual(summary["E6"].value, "教师")
+        self.assertIn("统计人：", summary["B17"].value)
+        self.assertIn("审核人：", summary["G17"].value)
+        self.assertIn("院（部）领导审批：", summary["P17"].value)
 
     def test_spring_personal_hours_keeps_template_notes(self):
         from openpyxl import load_workbook

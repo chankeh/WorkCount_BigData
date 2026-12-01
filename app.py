@@ -888,6 +888,173 @@ def validate_export_formulas(workbook) -> None:
         raise AppError("导出公式校验失败：工作簿中没有公式", "EXPORT_FORMULA_MISSING", 500)
 
 
+def is_fall_holiday(value):
+    """Fall filing calendar: National Day (Oct 1-7) and New Year (Jan 1-3)."""
+    return (value.month == 10 and value.day <= 7) or (value.month == 1 and value.day <= 3)
+
+
+def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher, events):
+    """Build the fall personal-hours workbook exactly like the school's filed
+    fall reference: one sheet per calendar month, teaching weeks as column
+    groups (date range + week label on row 4/13, weekdays on row 5/14, weekly
+    subtotals in a vertically merged column), per-course monthly totals and a
+    grand-total formula column, notes, month tail (theory/practice) and the
+    summary sheet with instructions row, data row and approval row."""
+    from collections import defaultdict
+    from calendar import monthrange
+    from openpyxl.utils import get_column_letter as letter
+    from openpyxl.styles import Alignment, Border, Font, Side
+
+    THEORY_ROWS, PRACTICE_ROWS = range(6, 13), range(15, 21)
+    for old in list(workbook.worksheets):
+        workbook.remove(old)
+    summary = workbook.create_sheet("表1-统计表")
+    grouped = defaultdict(list)
+    starts = set()
+    for event in events:
+        day = datetime.fromisoformat(event['event_date']).date()
+        starts.add(day - timedelta(days=(int(event['academic_week']) - 1) * 7 + day.weekday()))
+        grouped[day].append(event)
+    if len(starts) > 1:
+        raise AppError('青果日期与教学周不一致，请核对原课表', 'PERSONAL_CALENDAR_MISMATCH', 422)
+    start = next(iter(starts), None)
+    end_week = max((int(e['academic_week']) for e in events), default=0)
+    year = int(semester[:4])
+    if any((d.year, d.month) not in {(year, m) for m in (9, 10, 11, 12)} | {(year + 1, 1)} for d in grouped):
+        raise AppError('秋季课表含9月至次年1月以外的授课日期，请核对月份', 'PERSONAL_CALENDAR_MISMATCH', 422)
+
+    monthly_columns = {}
+    for month in (9, 10, 11, 12, 1):
+        name = f'{month}月'
+        ws = workbook.create_sheet(name)
+        y = year + (month == 1)
+        by_kind = {k: defaultdict(list) for k in ('theory', 'practice')}
+        for kind in by_kind:
+            for records in by_kind[kind].values():
+                records.sort(key=lambda de: de[0])
+        week_days = defaultdict(list)
+        for n in range(1, monthrange(y, month)[1] + 1):
+            day = datetime(y, month, n).date()
+            week = (day - start).days // 7 + 1 if start else 0
+            if not (1 <= week <= end_week and day.weekday() < 5):
+                continue
+            if is_fall_holiday(day):
+                continue
+            week_days[week].append(day)
+        for d, day_events in grouped.items():
+            if (d.year, d.month) != (y, month):
+                continue
+            for e in day_events:
+                by_kind[e['category']][(e['course'], e['class_name'], e['student_count'])].append((d, e))
+        for kind in by_kind:
+            for records in by_kind[kind].values():
+                records.sort(key=lambda de: de[0])
+        columns = {}
+        col = 4
+        week_groups = []
+        for week, days in sorted(week_days.items()):
+            first = col
+            for d in days:
+                columns[d] = col
+                for r in (5, 14):
+                    ws.cell(r, col, '周' + '一二三四五六日'[d.weekday()])
+                col += 1
+            for r in (4, 13):
+                if len(days) > 1:
+                    ws.merge_cells(start_row=r, start_column=first, end_row=r, end_column=col - 1)
+                ws.cell(r, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
+                ws.cell(r, col, chinese_week(week))
+            week_groups.append((week, days, col))
+            col += 1
+        monthly, overall = letter(col), letter(col + 1)
+        monthly_columns[name] = monthly
+        last = col + 1
+        ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=last)
+        ws['A1'] = f"{teacher.get('college', '')}　{employee_name}{name}申报工作量表"
+        for row, kind, header in ((3, 'theory', '理论课程名称'), (13, 'practice', '实践类课程名称')):
+            for i, title in enumerate((header, '班级', '人数'), 1):
+                ws.merge_cells(start_row=row, start_column=i, end_row=row + (2 if kind == 'theory' else 1), end_column=i)
+                ws.cell(row, i, title)
+        for kind, data_rows, header_row, subtotal_row, subtotal_text in (
+                ('theory', THEORY_ROWS, 3, 6, None), ('practice', PRACTICE_ROWS, 13, 14, '共{}节')):
+            courses = list(by_kind[kind].items())
+            if len(courses) > len(data_rows):
+                raise AppError(f'{name}{kind}课程数超过模板行数', 'PERSONAL_TEMPLATE_OVERFLOW', 422)
+            for offset, ((course, class_name, students), records) in enumerate(courses):
+                row = data_rows[0] + offset
+                for i, v in enumerate((course, class_name, students), 1):
+                    ws.cell(row, i, v)
+                for d, e in records:
+                    cell = ws.cell(row, columns[d])
+                    cell.value = ','.join(filter(None, [cell.value, e['periods']]))
+                ws.cell(row, col, sum(e['hours'] for _, e in records))
+            for _, days, subtotal in week_groups:
+                amount = sum(e['hours'] for d in days for e in grouped[d] if e['category'] == kind)
+                top = subtotal_row if subtotal_text else data_rows[0]
+                bottom = PRACTICE_ROWS[-1] + 1 if subtotal_text else THEORY_ROWS[-1]
+                ws.cell(top, subtotal, subtotal_text.format(amount) if subtotal_text else amount)
+                ws.merge_cells(start_row=top, start_column=subtotal, end_row=bottom, end_column=subtotal)
+        ws.cell(5, col, f'按课程统计 {name}共多少节')
+        ws.cell(3, col + 1, '月学时')
+        ws.cell(4, col + 1, '合计')
+        ws.merge_cells(start_row=5, start_column=col + 1, end_row=21, end_column=col + 1)
+        ws.cell(5, col + 1, f'="一共"&SUM({monthly}6:{monthly}12,{monthly}15:{monthly}20)&"节"')
+        ws['A22'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节，例如：1-2、3-4、5-6、5-7等）。'
+        ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
+        ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
+        ws[f'D30'] = '理论'; ws['E30'] = '实践'
+        ws[f'D31'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and d.month == month and d.year == y)
+        ws[f'E31'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and d.month == month and d.year == y)
+        for i in range(1, last + 1):
+            ws.column_dimensions[letter(i)].width = 26 if i in (1, 2) else 12
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.orientation = 'landscape'
+        ws.page_setup.fitToWidth = 1
+    summary.merge_cells('A1:R1')
+    summary['A1'] = f'{semester_text(semester)}教师分月课时统计表'
+    for i, title in enumerate(('序号', '院部', '教研室', '工号', '教师姓名'), 1):
+        summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
+        summary.cell(2, i, title)
+    summary.merge_cells('F2:O2')
+    summary['F2'] = '月份'
+    for i, (title, formula) in enumerate((('理论课学时合计', '=SUM(F6,H6,J6,L6,N6)'), ('实践类学时合计', '=SUM(G6,I6,K6,M6,O6)'), ('合计总学时', '=P6+Q6')), 16):
+        summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
+        summary.cell(2, i, title)
+        summary.cell(6, i, formula)
+    summary['B5'] = '全称'
+    summary['D5'] = '务必准确，尤其是0开头的，不要少了'
+    summary['A6'] = 1
+    for i, v in enumerate((teacher.get('college'), teacher.get('department'), employee_id, employee_name), 2):
+        summary.cell(6, i, v)
+    for index, (month, th, pr) in enumerate(((9, 'F', 'G'), (10, 'H', 'I'), (11, 'J', 'K'), (12, 'L', 'M'), (1, 'N', 'O'))):
+        name = f'{month}月'
+        summary.merge_cells(start_row=3, start_column=6 + 2 * index, end_row=3, end_column=7 + 2 * index)
+        summary.cell(3, 6 + 2 * index, name)
+        for j, title in enumerate(('理论课时数', '实践类课时数')):
+            summary.cell(4, 6 + 2 * index + j, title)
+            m = monthly_columns[name]
+            summary.cell(6, 6 + 2 * index + j, f"=SUM('{name}'!{m}6:{m}12)" if j == 0 else f"=SUM('{name}'!{m}15:{m}20)")
+    summary['B17'] = '统计人：'
+    summary['G17'] = '审核人：'
+    summary['P17'] = '院（部）领导审批：'
+    side = Side(style='thin', color='000000')
+    for sheet in workbook:
+        for row in sheet.iter_rows():
+            for cell in row:
+                cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+                cell.font = Font(name='宋体', size=14 if cell.row == 1 else 10, bold=cell.row == 1)
+                if cell.row >= 3 or sheet is not summary:
+                    cell.border = Border(left=side, right=side, top=side, bottom=side)
+        if sheet is summary:
+            sheet.row_dimensions[1].height = 28
+            for r in (2, 3, 4):
+                sheet.row_dimensions[r].height = 20
+    validate_export_formulas(workbook)
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
 def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: str, monthly_data: list[dict] | None = None, event_data: list[dict] | None = None) -> bytes:
     from openpyxl import load_workbook
     template = TEMPLATES / "个人学时统计表模板.xlsx"
@@ -904,6 +1071,8 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
         )
     if not rows:
         raise AppError(f"{semester_text(semester)}没有从平台查询到该教师的个人学时数据", "SEMESTER_DATA_MISSING", 404)
+    if semester.endswith("-1"):
+        return fall_personal_hours(workbook, employee_id, employee_name, semester, dict(rows[0]), [dict(e) for e in event_rows])
     by_month = {r["month_key"]: dict(r) for r in rows}
     first = dict(rows[0]) if rows else {"college":"", "department":""}
     summary_sheet = workbook["表1-统计表"]
