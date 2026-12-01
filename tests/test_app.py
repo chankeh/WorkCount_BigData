@@ -259,7 +259,8 @@ class CalculationTests(unittest.TestCase):
         raw = app.exact_personal_hours_xlsx("1", "教师", "2025-2026-2", months, events)
         workbook = load_workbook(io.BytesIO(raw), data_only=False)
         sheet = workbook["6-7月"]
-        self.assertEqual(sheet["AA14"].value, "06/29 5-6,07/06 5-6")
+        self.assertEqual((sheet["AA14"].value, sheet["AB14"].value), ("5-6", "5-6"))
+        self.assertEqual((sheet["AA13"].value, sheet["AB13"].value), ("06/29 周一", "07/06 周一"))
         self.assertEqual(sheet["AF14"].value, "=2+2")
         self.assertEqual(sheet["AF3"].value, "第十七周、第十八周")
         self.assertEqual(sheet["AA3"].value, sheet["AA12"].value)
@@ -276,11 +277,10 @@ class CalculationTests(unittest.TestCase):
                        periods="1-2", hours=2, category="theory") for day, week, weekday in slots]
         raw = app.exact_personal_hours_xlsx("1", "教师", base["semester"], months, events)
         sheet = load_workbook(io.BytesIO(raw))["9月"]
-        self.assertEqual(sheet["V4"].value, "周一/周三")
-        self.assertEqual(sheet["W4"].value, "周二/周五")
-        self.assertEqual(sheet["V5"].value, "09/21 1-2,09/23 1-2,09/28 1-2")
-        self.assertEqual(sheet["W5"].value, "09/22 1-2,09/25 1-2")
-        self.assertEqual(sheet["X5"].value, "=2+2+2+2+2")
+        for col, (day, _, _) in zip("DEFGH", slots):
+            self.assertTrue(sheet[f"{col}4"].value.startswith(f"09/{day} "))
+            self.assertEqual(sheet[f"{col}5"].value, "1-2")
+        self.assertEqual(sheet["I5"].value, "=2+2+2+2+2")
 
     def test_fall_personal_hours_removes_template_holiday_notes(self):
         from openpyxl import load_workbook

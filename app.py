@@ -986,7 +986,16 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
         weeks = sorted(week_dates)
         layout = layouts[index]
         week_slot = {week: min(position, len(layout)-1) for position, week in enumerate(weeks)}
-        weekday_columns = {}
+        date_columns = {}
+        actual_dates = sorted({event['event_date'] for event in events})
+        date_weeks = {event['event_date']: event['academic_week'] for event in events}
+        slot_dates = [[d for d in actual_dates if week_slot.get(date_weeks[d]) == slot]
+                      for slot in range(len(layout))]
+        compact = any(len(days) > len(cols) for days, (cols, _) in zip(slot_dates, layout))
+        if compact:
+            remaining = iter(actual_dates)
+            from itertools import islice
+            slot_dates = [list(islice(remaining, len(cols))) for cols, _ in layout]
         for day_cols, weekly_col in layout:
             for header_row in (3, 12):
                 ws[f"{day_cols[0]}{header_row}"] = None
@@ -997,6 +1006,10 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
         for position, (day_cols, total_col) in enumerate(layout):
             assigned = [week for week, slot in week_slot.items() if slot == position]
             dates = sorted({d for week in assigned for d in week_dates[week]})
+            specific = compact or len(assigned) > 1 or len(dates) > len(day_cols) or any(d not in dates for d in slot_dates[position])
+            if specific:
+                dates = slot_dates[position]
+                assigned = sorted({date_weeks[d] for d in dates})
             if dates:
                 date_label = f"{int(dates[0][5:7])}月{int(dates[0][8:10])}日--{int(dates[-1][5:7])}月{int(dates[-1][8:10])}日"
                 week_label = "、".join(chinese_week(week) for week in assigned)
@@ -1004,23 +1017,30 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                 ws[f"{day_cols[0]}12"] = date_label
                 ws[f"{total_col}3"] = week_label
                 ws[f"{total_col}12"] = week_label
-            present_weekdays = sorted({int(datetime.fromisoformat(d).isoweekday()) for d in dates})
-            if len(day_cols) >= 5:
-                present_weekdays = [1,2,3,4,5]
-            required_days = {int(event["weekday"]) for event in events if event["academic_week"] in assigned}
-            if len(present_weekdays) > len(day_cols) or not required_days.issubset(present_weekdays):
-                present_weekdays = sorted(required_days)
-            # Share narrow columns across weekdays, retaining the actual date
-            # on every entry when a column represents multiple days.
-            for i, col in enumerate(day_cols):
-                days = present_weekdays[i::len(day_cols)]
-                if not days:
-                    continue
-                for weekday in days:
-                    weekday_columns[(position, weekday)] = col
-                heading = "/".join(f"周{'一二三四五六日'[day-1]}" for day in days)
+            for d, col in zip(dates, day_cols):
+                date_columns[d] = (position, col)
+                day = datetime.fromisoformat(d).isoweekday()
+                heading = f"周{'一二三四五六日'[day-1]}"
+                if specific:
+                    heading = f"{d[5:7]}/{d[8:]} {heading}"
                 ws[f"{col}4"] = heading
                 ws[f"{col}13"] = heading
+        section_columns = {kind: date_columns for kind in ("theory", "practice")}
+        if len(actual_dates) > sum(len(cols) for cols, _ in layout):
+            for kind, header in (("theory", 3), ("practice", 12)):
+                days = sorted({e['event_date'] for e in events if e['category'] == kind})
+                if len(days) > sum(len(cols) for cols, _ in layout):
+                    raise AppError(f"{month}授课日期超过模板栏数", "PERSONAL_TEMPLATE_OVERFLOW", 422)
+                section_columns[kind] = {}
+                for pos, (cols, subtotal) in enumerate(layout):
+                    chunk, days = days[:len(cols)], days[len(cols):]
+                    ws[f"{cols[0]}{header}"] = (f"{chunk[0][5:]} 至 {chunk[-1][5:]}" if chunk else None)
+                    ws[f"{subtotal}{header}"] = "、".join(chinese_week(w) for w in sorted({date_weeks[d] for d in chunk})) or None
+                    for i, col in enumerate(cols):
+                        d = chunk[i] if i < len(chunk) else None
+                        ws[f"{col}{header+1}"] = f"{d[5:].replace('-', '/')} 周{'一二三四五六日'[datetime.fromisoformat(d).weekday()]}" if d else None
+                        if d:
+                            section_columns[kind][d] = (pos, col)
         grouped = {"theory": {}, "practice": {}}
         for event in events:
             key = (event["course"], event["class_name"], event["student_count"])
@@ -1037,8 +1057,7 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                 ws[f"A{row_number}"] = course; ws[f"B{row_number}"] = class_name; ws[f"C{row_number}"] = students
                 by_slot = {}
                 for event in course_events:
-                    slot = week_slot.get(event["academic_week"])
-                    col = weekday_columns.get((slot, event["weekday"]))
+                    slot, col = section_columns[category][event['event_date']]
                     if col:
                         cell = ws[f"{col}{row_number}"]
                         # Several academic weeks can share the template's final
@@ -1047,8 +1066,6 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                         # count every underlying event.
                         existing = [part.strip() for part in str(cell.value or "").split(",") if part.strip()]
                         label = event["periods"]
-                        if (slot == len(layout) - 1 and len(weeks) > len(layout)) or "/" in ws[f"{col}4"].value:
-                            label = f"{event['event_date'][5:].replace('-', '/')} {label}"
                         if label not in existing:
                             existing.append(label)
                         cell.value = ",".join(existing)
