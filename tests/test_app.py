@@ -281,12 +281,13 @@ class CalculationTests(unittest.TestCase):
         sheet = workbook["9月"]
         # Row 4 carries the date range per teaching week, row 5 the weekday,
         # and each lesson keeps its own column with periods only in the cell.
-        week_starts = [cell.value for cell in sheet[4] if isinstance(cell.value, str) and "月21日" in cell.value or isinstance(cell.value, str) and "月28日" in cell.value or isinstance(cell.value, str) and "月14日" in cell.value]
+        week_starts = [cell.value for cell in sheet[3] if isinstance(cell.value, str) and "日--" in cell.value]
         self.assertIn("9月21日--9月25日", week_starts)
         self.assertIn("9月28日--9月30日", week_starts)
-        cells = [c.coordinate for row in sheet.iter_rows(min_row=6, max_row=12) for c in row if c.value == "1-2"]
+        cells = [c.coordinate for row in sheet.iter_rows(min_row=5, max_row=10) for c in row if c.value == "1-2"]
         self.assertEqual(len(cells), 3)
         self.assertNotIn(",", "".join(str(sheet[c].value) for c in cells))
+        self.assertEqual(sheet["A5"].value, "课程A")
 
     def test_fall_personal_hours_removes_template_holiday_notes(self):
         from openpyxl import load_workbook

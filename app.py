@@ -894,18 +894,23 @@ def is_fall_holiday(value):
 
 
 def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher, events):
-    """Build the fall personal-hours workbook exactly like the school's filed
-    fall reference: one sheet per calendar month, teaching weeks as column
-    groups (date range + week label on row 4/13, weekdays on row 5/14, weekly
-    subtotals in a vertically merged column), per-course monthly totals and a
-    grand-total formula column, notes, month tail (theory/practice) and the
-    summary sheet with instructions row, data row and approval row."""
+    """Build the fall personal-hours workbook on the school template's own row
+    plan and styling: headers merged across rows 3-4, dates on row 3/12, week
+    label and weekday row 4/13, theory data rows 5-10, practice rows 14-20, a
+    per-course-per-week "共多少节" column (one value per course row, never
+    merged), per-course monthly totals, and stacked theory/practice overall
+    totals merged exactly like the template."""
     from collections import defaultdict
     from calendar import monthrange
     from openpyxl.utils import get_column_letter as letter, column_index_from_string
     from openpyxl.styles import Alignment, Border, Font, Side
 
-    THEORY_ROWS, PRACTICE_ROWS = range(6, 13), range(15, 21)
+    THEORY_ROWS, PRACTICE_ROWS = range(5, 11), range(14, 21)
+    thin = Side(style='thin', color='000000')
+    frame = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal='center', vertical='center', wrap_text=False)
+    note_align = Alignment(horizontal='left', vertical='center', wrap_text=False)
+
     for old in list(workbook.worksheets):
         workbook.remove(old)
     summary = workbook.create_sheet("表1-统计表")
@@ -929,16 +934,11 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         ws = workbook.create_sheet(name)
         y = year + (month == 1)
         by_kind = {k: defaultdict(list) for k in ('theory', 'practice')}
-        for kind in by_kind:
-            for records in by_kind[kind].values():
-                records.sort(key=lambda de: de[0])
         week_days = defaultdict(list)
         for n in range(1, monthrange(y, month)[1] + 1):
             day = datetime(y, month, n).date()
             week = (day - start).days // 7 + 1 if start else 0
-            if not (1 <= week <= end_week and day.weekday() < 5):
-                continue
-            if is_fall_holiday(day):
+            if not (1 <= week <= end_week and day.weekday() < 5) or is_fall_holiday(day):
                 continue
             week_days[week].append(day)
         for d, day_events in grouped.items():
@@ -949,49 +949,39 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         for kind in by_kind:
             for records in by_kind[kind].values():
                 records.sort(key=lambda de: de[0])
-        columns = {}
-        col = 4
-        week_groups = []
+        columns, col, week_groups = {}, 4, []
         for week, days in sorted(week_days.items()):
             first = col
             for d in days:
                 columns[d] = col
-                for r in (5, 14):
-                    ws.cell(r, col, '周' + '一二三四五六日'[d.weekday()])
+                weekday = '周' + '一二三四五六日'[d.weekday()]
+                ws.cell(4, col, weekday)
+                ws.cell(13, col, weekday)
                 col += 1
-            for r in (4, 13):
-                if len(days) > 1:
-                    ws.merge_cells(start_row=r, start_column=first, end_row=r, end_column=col - 1)
-                ws.cell(r, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
-                ws.cell(r, col, chinese_week(week))
-            ws.cell(5, col, '共多少节')
+            if len(days) > 1:
+                ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=col - 1)
+                ws.merge_cells(start_row=12, start_column=first, end_row=12, end_column=col - 1)
+            ws.cell(3, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
+            ws.cell(12, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
+            ws.cell(3, col, chinese_week(week))
+            ws.cell(12, col, chinese_week(week))
+            ws.cell(4, col, '共多少节')
+            ws.cell(13, col, '共多少节')
             week_groups.append((week, days, col))
             col += 1
-        # Widen date columns so the merged range label stays readable, matching
-        # the filed reference where short groups get wider columns.
-        for week, days, subtotal in week_groups:
-            label = f'{month}月{days[0].day}日--{month}月{days[-1].day}日'
-            need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
-            per = max(5.7, round(need / len(days) + 0.7, 1))
-            for d in days:
-                ws.column_dimensions[letter(columns[d])].width = per
-            ws.column_dimensions[letter(subtotal)].width = 9.7
-        ws.column_dimensions[letter(col)].width = 13.7
-        ws.column_dimensions[letter(col + 1)].width = 12.7
-        ws.column_dimensions['A'].width = 26
-        ws.column_dimensions['B'].width = 26
-        ws.column_dimensions['C'].width = 6
-        monthly, overall = letter(col), letter(col + 1)
-        monthly_columns[name] = monthly
-        last = col + 1
-        ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=last)
+        monthly, overall = col, col + 1
+        monthly_columns[name] = letter(monthly)
+        ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=overall)
         ws['A1'] = f"{teacher.get('college', '')}　{employee_name}{name}申报工作量表"
-        for row, kind, header in ((3, 'theory', '理论课程名称'), (13, 'practice', '实践类课程名称')):
+        for top, bottom, header in ((3, 4, '理论课程名称'), (12, 13, '实践类课程名称')):
             for i, title in enumerate((header, '班级', '人数'), 1):
-                ws.merge_cells(start_row=row, start_column=i, end_row=row + (2 if kind == 'theory' else 1), end_column=i)
-                ws.cell(row, i, title)
-        for kind, data_rows, header_row, subtotal_row, subtotal_text in (
-                ('theory', THEORY_ROWS, 3, 6, None), ('practice', PRACTICE_ROWS, 13, 14, '共{}节')):
+                ws.merge_cells(start_row=top, start_column=i, end_row=bottom, end_column=i)
+                ws.cell(top, i, title)
+        ws.cell(4, monthly, f'按上课班级统计{month}月共多少节')
+        ws.cell(3, overall, f'{month}月合计')
+        ws.cell(4, overall, '理论月学时')
+        ws.cell(12, overall, '实践月学时')
+        for kind, data_rows, date_row, week_row in (('theory', THEORY_ROWS, 3, 4), ('practice', PRACTICE_ROWS, 12, 13)):
             courses = list(by_kind[kind].items())
             if len(courses) > len(data_rows):
                 raise AppError(f'{name}{kind}课程数超过模板行数', 'PERSONAL_TEMPLATE_OVERFLOW', 422)
@@ -1002,30 +992,23 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                 for d, e in records:
                     cell = ws.cell(row, columns[d])
                     cell.value = ','.join(filter(None, [cell.value, e['periods']]))
-                ws.cell(row, col, sum(e['hours'] for _, e in records))
-            for _, days, subtotal in week_groups:
-                amount = sum(e['hours'] for d in days for e in grouped[d] if e['category'] == kind)
-                top = subtotal_row if subtotal_text else data_rows[0]
-                bottom = PRACTICE_ROWS[-1] + 1 if subtotal_text else THEORY_ROWS[-1]
-                ws.cell(top, subtotal, subtotal_text.format(amount) if subtotal_text else amount)
-                ws.merge_cells(start_row=top, start_column=subtotal, end_row=bottom, end_column=subtotal)
-        ws.cell(5, col, f'按课程统计 {name}共多少节')
-        ws.cell(3, col + 1, '月学时')
-        ws.cell(4, col + 1, '合计')
-        ws.merge_cells(start_row=5, start_column=col + 1, end_row=21, end_column=col + 1)
-        ws.cell(5, col + 1, f'="一共"&SUM({monthly}6:{monthly}12,{monthly}15:{monthly}20)&"节"')
+                for _, days, subtotal in week_groups:
+                    amount = sum(e['hours'] for d, e in records if d in days)
+                    if amount:
+                        ws.cell(row, subtotal, amount)
+                ws.cell(row, monthly, sum(e['hours'] for _, e in records))
+        ws.merge_cells(start_row=THEORY_ROWS[0], start_column=overall, end_row=THEORY_ROWS[-1] + 1, end_column=overall)
+        ws.cell(THEORY_ROWS[0], overall, f'="一共"&SUM({letter(monthly)}{THEORY_ROWS[0]}:{letter(monthly)}{THEORY_ROWS[-1]})&"节"')
+        ws.merge_cells(start_row=13, start_column=overall, end_row=PRACTICE_ROWS[-1], end_column=overall)
+        ws.cell(13, overall, f'="一共"&SUM({letter(monthly)}{PRACTICE_ROWS[0]}:{letter(monthly)}{PRACTICE_ROWS[-1]})&"节"')
         ws['A22'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节，例如：1-2、3-4、5-6、5-7等）。'
         ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
         ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
-        # The filed reference keeps the month tail (theory/practice totals) at
-        # a fixed position per month sheet; replicate those coordinates.
         tail_col, tail_row = {'9月': ('D', 30), '10月': ('H', 29), '11月': ('J', 33), '12月': ('I', 29), '1月': ('G', 28)}[name]
         ws[f'{tail_col}{tail_row}'] = '理论'
         ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row}'] = '实践'
-        ws[f'{tail_col}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and d.month == month and d.year == y)
-        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and d.month == month and d.year == y)
-        # The filed reference lists every course with its monthly periods next
-        # to the tail totals (columns I/J/L), one row per course.
+        ws[f'{tail_col}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and (d.year, d.month) == (y, month))
+        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and (d.year, d.month) == (y, month))
         detail_row = tail_row + 1
         for kind in ('theory', 'practice'):
             for (course, class_name, _), records in by_kind[kind].items():
@@ -1033,11 +1016,17 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                 ws.cell(detail_row, 10, class_name)
                 ws.cell(detail_row, 12, sum(e['hours'] for _, e in records))
                 detail_row += 1
-        ws.merge_cells('A28:F28')
-        if len(week_groups):
-            ws.merge_cells(start_row=3, start_column=4, end_row=3, end_column=week_groups[-1][2])
-        for row_index in range(1, 35):
-            ws.row_dimensions[row_index].height = 25.5 if row_index <= 2 else 15
+        for i, width in {1: 16.7, 2: 17.5, 3: 5.4, monthly: 13.5, overall: 11.5}.items():
+            ws.column_dimensions[letter(i)].width = width
+        for _, days, subtotal in week_groups:
+            label = f'{month}月{days[0].day}日--{month}月{days[-1].day}日'
+            need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
+            per = max(5.4, round(need / len(days) + 0.7, 1))
+            for d in days:
+                ws.column_dimensions[letter(columns[d])].width = per
+            ws.column_dimensions[letter(subtotal)].width = 9.4
+        for row_index in range(1, 28):
+            ws.row_dimensions[row_index].height = 53.0 if row_index == 4 else (18.0 if row_index in (22, 23, 24) else 17.6)
         ws.sheet_properties.pageSetUpPr.fitToPage = True
         ws.page_setup.orientation = 'landscape'
         ws.page_setup.fitToWidth = 1
@@ -1064,31 +1053,33 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         for j, title in enumerate(('理论课时数', '实践类课时数')):
             summary.cell(4, 6 + 2 * index + j, title)
             m = monthly_columns[name]
-            summary.cell(6, 6 + 2 * index + j, f"=SUM('{name}'!{m}6:{m}12)" if j == 0 else f"=SUM('{name}'!{m}15:{m}20)")
+            summary.cell(6, 6 + 2 * index + j, f"=SUM('{name}'!{m}5:{m}10)" if j == 0 else f"=SUM('{name}'!{m}14:{m}20)")
     summary['B17'] = '统计人：'
     summary['G17'] = '审核人：'
     summary['P17'] = '院（部）领导审批：'
-    # Summary layout is fixed (A-R): copy the filed reference's column widths
-    # and row heights so nothing is squeezed or misaligned.
-    for col_letter, width in {'A': 3.7, 'E': 10.7, 'F': 7.7, 'P': 12.7, 'R': 8.7}.items():
+    for col_letter, width in {'A': 4.2, 'B': 10.2, 'D': 9.0, 'E': 10.5, 'F': 7.2, 'N': 12.1, 'P': 8.9}.items():
         summary.column_dimensions[col_letter].width = width
     for r in range(1, 18):
-        summary.row_dimensions[r].height = {1: 20.25, 6: 27.0, 7: 27.0, 8: 27.0, 9: 27.0, 10: 27.0, 11: 27.0, 12: 27.0, 13: 27.0, 14: 27.0}.get(r, 11.25)
-    side = Side(style='thin', color='000000')
-    note_alignment = Alignment(horizontal='left', vertical='center', wrap_text=False)
+        summary.row_dimensions[r].height = {1: 23.2, 2: 17.6, 3: 17.6, 4: 28.0, 5: 17.6, 15: 17.6, 16: 17.6, 17: 17.6}.get(r, 27.0)
     for sheet in workbook:
         for row in sheet.iter_rows():
             for cell in row:
-                cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-                cell.font = Font(name='宋体', size=14 if cell.row == 1 else 10, bold=cell.row == 1)
-                if cell.row >= 3 or sheet is not summary:
-                    cell.border = Border(left=side, right=side, top=side, bottom=side)
-        if sheet is not summary:
-            # Notes must overflow into the empty columns beside them instead of
-            # being clipped inside column A.
-            for note_row in (22, 23, 24):
-                cell = sheet.cell(note_row, 1)
-                cell.alignment = note_alignment
+                if sheet is not summary and cell.row <= 2:
+                    cell.font = Font(name='宋体', size=20)
+                    cell.alignment = center
+                    cell.border = Border(bottom=thin)
+                elif sheet is summary and cell.row == 1:
+                    cell.font = Font(name='宋体', size=16, bold=True)
+                    cell.alignment = center
+                    cell.border = frame
+                elif sheet is not summary and cell.row in (22, 23, 24):
+                    cell.font = Font(name='宋体', size=12)
+                    cell.alignment = note_align if cell.column == 1 else center
+                    cell.border = Border()
+                else:
+                    cell.font = Font(name='宋体', size=9 if sheet is summary else 12)
+                    cell.alignment = center
+                    cell.border = frame
     validate_export_formulas(workbook)
     output = io.BytesIO()
     workbook.save(output)
