@@ -122,6 +122,12 @@ TERM_STARTS = {
     (2026, 0): date(2026, 8, 31),
 }
 
+# Qingguo publishes the schedule for National Day week as if classes ran
+# normally, but the 10/1-10/7 holiday has no lessons. Drop those days at the
+# source so personal-hours sheets and event-based statistics stay truthful.
+def is_national_day_holiday(value: date) -> bool:
+    return value.month == 10 and value.day <= 7
+
 def progress(percent, message):
     print("PROGRESS " + json.dumps({"percent": percent, "message": message}, ensure_ascii=False), file=sys.stderr, flush=True)
 
@@ -328,6 +334,7 @@ def parse_schedule_events(html, year, term, employee_id, employee_name):
             practical=any(k in data["room"] for k in ("实验室","机房","实训室","计算中心","算力中心"))
             for week in data["weeks"]:
                 event_date=start+timedelta(days=(week-1)*7+weekday-1)
+                if is_national_day_holiday(event_date): continue
                 key=(week,weekday,data["course"],data["class_name"],data["periods"])
                 if key in seen: continue
                 seen.add(key); events.append({"semester":semester,"employee_id":employee_id,"employee_name":employee_name,

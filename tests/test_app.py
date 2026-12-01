@@ -328,5 +328,15 @@ class CalculationTests(unittest.TestCase):
         self.assertEqual(app.chinese_week(36), "第三十六周")
         self.assertEqual(app.chinese_week(41), "第41周")
 
+    def test_schedule_events_skip_national_day_holiday(self):
+        html = """
+        <div id="045">课程A 考试 [5-6]周 1-2节 50 教室 本部（中心校区） 班级A</div>
+        <div id="045">课程B 考试 [6]周 3-4节 40 教室 本部（中心校区） 班级B</div>
+        """
+        events = platform_sync.parse_schedule_events(html, 2026, 0, "1", "教师")
+        dates = sorted(e["event_date"] for e in events)
+        self.assertEqual(dates, ["2026-10-08", "2026-10-08"])
+        self.assertTrue(all(not (e["event_date"][5:7] == "10" and int(e["event_date"][8:10]) <= 7) for e in events))
+
 
 if __name__ == "__main__": unittest.main()
