@@ -1024,6 +1024,15 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row}'] = '实践'
         ws[f'{tail_col}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and d.month == month and d.year == y)
         ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and d.month == month and d.year == y)
+        # The filed reference lists every course with its monthly periods next
+        # to the tail totals (columns I/J/L), one row per course.
+        detail_row = tail_row + 1
+        for kind in ('theory', 'practice'):
+            for (course, class_name, _), records in by_kind[kind].items():
+                ws.cell(detail_row, 9, course)
+                ws.cell(detail_row, 10, class_name)
+                ws.cell(detail_row, 12, sum(e['hours'] for _, e in records))
+                detail_row += 1
         ws.merge_cells('A28:F28')
         if len(week_groups):
             ws.merge_cells(start_row=3, start_column=4, end_row=3, end_column=week_groups[-1][2])
@@ -1066,6 +1075,7 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     for r in range(1, 18):
         summary.row_dimensions[r].height = {1: 20.25, 6: 27.0, 7: 27.0, 8: 27.0, 9: 27.0, 10: 27.0, 11: 27.0, 12: 27.0, 13: 27.0, 14: 27.0}.get(r, 11.25)
     side = Side(style='thin', color='000000')
+    note_alignment = Alignment(horizontal='left', vertical='center', wrap_text=False)
     for sheet in workbook:
         for row in sheet.iter_rows():
             for cell in row:
@@ -1073,6 +1083,12 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                 cell.font = Font(name='宋体', size=14 if cell.row == 1 else 10, bold=cell.row == 1)
                 if cell.row >= 3 or sheet is not summary:
                     cell.border = Border(left=side, right=side, top=side, bottom=side)
+        if sheet is not summary:
+            # Notes must overflow into the empty columns beside them instead of
+            # being clipped inside column A.
+            for note_row in (22, 23, 24):
+                cell = sheet.cell(note_row, 1)
+                cell.alignment = note_alignment
     validate_export_formulas(workbook)
     output = io.BytesIO()
     workbook.save(output)
