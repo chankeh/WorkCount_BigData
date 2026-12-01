@@ -259,12 +259,19 @@ class CalculationTests(unittest.TestCase):
         raw = app.exact_personal_hours_xlsx("1", "教师", "2025-2026-2", months, events)
         workbook = load_workbook(io.BytesIO(raw), data_only=False)
         sheet = workbook["6-7月"]
-        self.assertEqual((sheet["AA14"].value, sheet["AB14"].value), ("5-6", "5-6"))
-        self.assertEqual((sheet["AA13"].value, sheet["AB13"].value), ("06/29 周一", "07/06 周一"))
-        self.assertEqual(sheet["AF14"].value, "=2+2")
-        self.assertEqual(sheet["AF3"].value, "第十七周、第十八周")
-        self.assertEqual(sheet["AA3"].value, sheet["AA12"].value)
-        self.assertEqual(sheet["AF3"].value, sheet["AF12"].value)
+        # Template plan: every teaching week overlapping the sheet months gets
+        # one date-range header merged over its weekday columns, week label on
+        # the subtotal column; weeks 17 and 18 land on their own groups.
+        self.assertEqual(sheet["AA3"].value, "6月29日--7月3日")
+        self.assertEqual(sheet["AF3"].value, "第十七周")
+        self.assertEqual(sheet["AG3"].value, "7月6日--7月10日")
+        self.assertEqual(sheet["AL3"].value, "第十八周")
+        self.assertEqual((sheet["AA4"].value, sheet["AG4"].value), ("周一", "周一"))
+        self.assertEqual((sheet["AA14"].value, sheet["AG14"].value), ("5-6", "5-6"))
+        self.assertEqual((sheet["AF14"].value, sheet["AL14"].value), (2, 2))
+        self.assertEqual(sheet["AM14"].value, 4)
+        self.assertEqual(sheet["AA12"].value, sheet["AA3"].value)
+        self.assertEqual(sheet["AL12"].value, sheet["AL3"].value)
 
     def test_september_narrow_week_group_preserves_dates_and_hours(self):
         from openpyxl import load_workbook

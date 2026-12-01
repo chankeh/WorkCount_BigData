@@ -893,13 +893,24 @@ def is_fall_holiday(value):
     return (value.month == 10 and value.day <= 7) or (value.month == 1 and value.day <= 3)
 
 
+def is_spring_holiday(value):
+    """Spring filing calendar (2025-2026-2): Qingming, sports meet, Labour Day, Dragon Boat."""
+    return (
+        (value.month == 4 and 4 <= value.day <= 6)
+        or (value.month == 4 and value.day in (29, 30))
+        or (value.month == 5 and value.day <= 5)
+        or (value.month == 6 and 19 <= value.day <= 21)
+    )
+
+
 def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher, events):
-    """Build the fall personal-hours workbook on the school template's own row
-    plan and styling: headers merged across rows 3-4, dates on row 3/12, week
-    label and weekday row 4/13, theory data rows 5-10, practice rows 14-20, a
-    per-course-per-week "共多少节" column (one value per course row, never
-    merged), per-course monthly totals, and stacked theory/practice overall
-    totals merged exactly like the template."""
+    """Build the personal-hours workbook on the school template's own row plan
+    and styling for either semester: headers merged across rows 3-4, dates on
+    row 3/12, week label and weekday row 4/13, theory data rows 5-10, practice
+    rows 14-20, a per-course-per-week "共多少节" column (one value per course
+    row, never merged), per-course monthly totals, and stacked theory/practice
+    overall totals merged exactly like the template. Fall sheets run Sep-Jan,
+    spring sheets run Mar-Jul with June and July sharing one sheet."""
     from collections import defaultdict
     from calendar import monthrange
     from openpyxl.utils import get_column_letter as letter, column_index_from_string
@@ -911,9 +922,26 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     center = Alignment(horizontal='center', vertical='center', wrap_text=False)
     note_align = Alignment(horizontal='left', vertical='center', wrap_text=False)
 
+    is_fall = semester.endswith("-1")
+    year = int(semester[:4])
+    if is_fall:
+        month_groups = (('9月', (9,), 0), ('10月', (10,), 0), ('11月', (11,), 0), ('12月', (12,), 0), ('1月', (1,), 1))
+        holiday_filter, note_header_row, note_rows = is_fall_holiday, 22, (22, 23, 24)
+        allowed = {(year, 9), (year, 10), (year, 11), (year, 12), (year + 1, 1)}
+        month_note = '秋季'
+    else:
+        month_groups = (('3月', (3,), 1), ('4月', (4,), 1), ('5月', (5,), 1), ('6-7月', (6, 7), 1))
+        holiday_filter, note_header_row, note_rows = is_spring_holiday, 21, (21, 22, 23, 24, 25)
+        allowed = {(year + 1, m) for m in (3, 4, 5, 6, 7)}
+        month_note = '春季'
+
+    summary = workbook['表1-统计表']
     for old in list(workbook.worksheets):
-        workbook.remove(old)
-    summary = workbook.create_sheet("表1-统计表")
+        if old is not summary:
+            workbook.remove(old)
+    if is_fall:
+        workbook.remove(summary)
+        summary = workbook.create_sheet("表1-统计表")
     grouped = defaultdict(list)
     starts = set()
     for event in events:
@@ -924,25 +952,24 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         raise AppError('青果日期与教学周不一致，请核对原课表', 'PERSONAL_CALENDAR_MISMATCH', 422)
     start = next(iter(starts), None)
     end_week = max((int(e['academic_week']) for e in events), default=0)
-    year = int(semester[:4])
-    if any((d.year, d.month) not in {(year, m) for m in (9, 10, 11, 12)} | {(year + 1, 1)} for d in grouped):
-        raise AppError('秋季课表含9月至次年1月以外的授课日期，请核对月份', 'PERSONAL_CALENDAR_MISMATCH', 422)
+    if any((d.year, d.month) not in allowed for d in grouped):
+        raise AppError(f'{month_note}课表含本学期月份以外的授课日期，请核对月份', 'PERSONAL_CALENDAR_MISMATCH', 422)
 
     monthly_columns = {}
-    for month in (9, 10, 11, 12, 1):
-        name = f'{month}月'
+    for name, months, offset in month_groups:
         ws = workbook.create_sheet(name)
-        y = year + (month == 1)
+        y = year + offset
         by_kind = {k: defaultdict(list) for k in ('theory', 'practice')}
         week_days = defaultdict(list)
-        for n in range(1, monthrange(y, month)[1] + 1):
-            day = datetime(y, month, n).date()
-            week = (day - start).days // 7 + 1 if start else 0
-            if not (1 <= week <= end_week and day.weekday() < 5) or is_fall_holiday(day):
-                continue
-            week_days[week].append(day)
+        for m in months:
+            for n in range(1, monthrange(y, m)[1] + 1):
+                day = datetime(y, m, n).date()
+                week = (day - start).days // 7 + 1 if start else 0
+                if not (1 <= week <= end_week and day.weekday() < 5) or holiday_filter(day):
+                    continue
+                week_days[week].append(day)
         for d, day_events in grouped.items():
-            if (d.year, d.month) != (y, month):
+            if d.year != y or d.month not in months:
                 continue
             for e in day_events:
                 by_kind[e['category']][(e['course'], e['class_name'], e['student_count'])].append((d, e))
@@ -961,8 +988,8 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             if len(days) > 1:
                 ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=col - 1)
                 ws.merge_cells(start_row=12, start_column=first, end_row=12, end_column=col - 1)
-            ws.cell(3, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
-            ws.cell(12, first, f'{month}月{days[0].day}日--{month}月{days[-1].day}日')
+            ws.cell(3, first, f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日')
+            ws.cell(12, first, f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日')
             ws.cell(3, col, chinese_week(week))
             ws.cell(12, col, chinese_week(week))
             ws.cell(4, col, '共多少节')
@@ -972,20 +999,26 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         monthly, overall = col, col + 1
         monthly_columns[name] = letter(monthly)
         ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=overall)
-        ws['A1'] = f"{teacher.get('college', '')}　{employee_name}{name}申报工作量表"
+        if is_fall:
+            ws['A1'] = f"{teacher.get('college', '')}　{employee_name}{name}申报工作量表"
+        else:
+            ws['A1'] = f"         {teacher.get('college', '')}       {employee_name}{name}申报工作量表"
         for top, bottom, header in ((3, 4, '理论课程名称'), (12, 13, '实践类课程名称')):
             for i, title in enumerate((header, '班级', '人数'), 1):
                 ws.merge_cells(start_row=top, start_column=i, end_row=bottom, end_column=i)
                 ws.cell(top, i, title)
-        ws.cell(4, monthly, f'按上课班级统计{month}月共多少节')
-        ws.cell(3, overall, f'{month}月合计')
+        ws.cell(4, monthly, f'按上课班级统计{name}共多少节')
+        ws.cell(3, overall, f'{name}合计')
         ws.cell(4, overall, '理论月学时')
         ws.cell(12, overall, '实践月学时')
         for kind, data_rows, date_row, week_row in (('theory', THEORY_ROWS, 3, 4), ('practice', PRACTICE_ROWS, 12, 13)):
             courses = list(by_kind[kind].items())
             if len(courses) > len(data_rows):
                 raise AppError(f'{name}{kind}课程数超过模板行数', 'PERSONAL_TEMPLATE_OVERFLOW', 422)
-            for offset, ((course, class_name, students), records) in enumerate(courses):
+            for offset, ((course, class_name, students), raw_records) in enumerate(courses):
+                # The sync layer already drops calendar-suspended days; guard
+                # against stray holiday events so columns and totals agree.
+                records = [(d, e) for d, e in raw_records if d in columns]
                 row = data_rows[0] + offset
                 for i, v in enumerate((course, class_name, students), 1):
                     ws.cell(row, i, v)
@@ -1001,54 +1034,73 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         ws.cell(THEORY_ROWS[0], overall, f'="一共"&SUM({letter(monthly)}{THEORY_ROWS[0]}:{letter(monthly)}{THEORY_ROWS[-1]})&"节"')
         ws.merge_cells(start_row=13, start_column=overall, end_row=PRACTICE_ROWS[-1], end_column=overall)
         ws.cell(13, overall, f'="一共"&SUM({letter(monthly)}{PRACTICE_ROWS[0]}:{letter(monthly)}{PRACTICE_ROWS[-1]})&"节"')
-        ws['A22'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节，例如：1-2、3-4、5-6、5-7等）。'
-        ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
-        ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
+        ws[f'A{note_header_row}'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节,例如：1-2、3-4、5-6、5-7等）。'
+        if is_fall:
+            ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
+            ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
+        else:
+            ws['A22'] = '      2.清明节：4月4日至4月6日放假，共3天。'
+            ws['A23'] = '      3.劳动节：4月29日-30日运动会停课，5月1日至5月5日放假，共7天。'
+            ws['A24'] = '      4.端午节：6月19日至6月21日放假，共3天。'
+            ws['A25'] = '      5.公选课开课时间为4月7日（周二）。'
         for i, width in {1: 16.7, 2: 17.5, 3: 5.4, monthly: 13.5, overall: 11.5}.items():
             ws.column_dimensions[letter(i)].width = width
         for _, days, subtotal in week_groups:
-            label = f'{month}月{days[0].day}日--{month}月{days[-1].day}日'
+            label = f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日'
             need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
             per = max(5.4, round(need / len(days) + 0.7, 1))
             for d in days:
                 ws.column_dimensions[letter(columns[d])].width = per
             ws.column_dimensions[letter(subtotal)].width = 9.4
         for row_index in range(1, 28):
-            ws.row_dimensions[row_index].height = 53.0 if row_index == 4 else (18.0 if row_index in (22, 23, 24) else 17.6)
+            ws.row_dimensions[row_index].height = 53.0 if row_index == 4 else (18.0 if row_index in note_rows else 17.6)
         ws.sheet_properties.pageSetUpPr.fitToPage = True
         ws.page_setup.orientation = 'landscape'
         ws.page_setup.fitToWidth = 1
-    summary.merge_cells('A1:R1')
-    summary['A1'] = f'{semester_text(semester)}教师分月课时统计表'
-    for i, title in enumerate(('序号', '院部', '教研室', '工号', '教师姓名'), 1):
-        summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
-        summary.cell(2, i, title)
-    summary.merge_cells('F2:O2')
-    summary['F2'] = '月份'
-    for i, (title, formula) in enumerate((('理论课学时合计', '=SUM(F6,H6,J6,L6,N6)'), ('实践类学时合计', '=SUM(G6,I6,K6,M6,O6)'), ('合计总学时', '=P6+Q6')), 16):
-        summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
-        summary.cell(2, i, title)
-        summary.cell(6, i, formula)
-    summary['B5'] = '全称'
-    summary['D5'] = '务必准确，尤其是0开头的，不要少了'
-    summary['A6'] = 1
-    for i, v in enumerate((teacher.get('college'), teacher.get('department'), employee_id, employee_name), 2):
-        summary.cell(6, i, v)
-    for index, (month, th, pr) in enumerate(((9, 'F', 'G'), (10, 'H', 'I'), (11, 'J', 'K'), (12, 'L', 'M'), (1, 'N', 'O'))):
-        name = f'{month}月'
-        summary.merge_cells(start_row=3, start_column=6 + 2 * index, end_row=3, end_column=7 + 2 * index)
-        summary.cell(3, 6 + 2 * index, name)
-        for j, title in enumerate(('理论课时数', '实践类课时数')):
-            summary.cell(4, 6 + 2 * index + j, title)
+    if not is_fall:
+        # Spring keeps the template summary skeleton (headers rows 2-4, data row
+        # 5, sign-off row 17) and only fills identity plus month formulas; the
+        # template's N5/O5/P5 grand-total formulas stay untouched.
+        summary['A1'] = f'{semester_text(semester)}教师分月课时统计表'
+        summary['B5'] = teacher.get('college', '')
+        summary['C5'] = teacher.get('department', '')
+        summary['D5'] = employee_id
+        summary['E5'] = employee_name
+        for index, (name, _, _) in enumerate(month_groups):
             m = monthly_columns[name]
-            summary.cell(6, 6 + 2 * index + j, f"=SUM('{name}'!{m}5:{m}10)" if j == 0 else f"=SUM('{name}'!{m}14:{m}20)")
-    summary['B17'] = '统计人：'
-    summary['G17'] = '审核人：'
-    summary['P17'] = '院（部）领导审批：'
-    for col_letter, width in {'A': 4.2, 'B': 10.2, 'D': 9.0, 'E': 10.5, 'F': 7.2, 'N': 12.1, 'P': 8.9}.items():
-        summary.column_dimensions[col_letter].width = width
-    for r in range(1, 18):
-        summary.row_dimensions[r].height = {1: 23.2, 2: 17.6, 3: 17.6, 4: 28.0, 5: 17.6, 15: 17.6, 16: 17.6, 17: 17.6}.get(r, 27.0)
+            summary.cell(5, 6 + 2 * index, f"=SUM('{name}'!{m}5:{m}10)")
+            summary.cell(5, 7 + 2 * index, f"=SUM('{name}'!{m}14:{m}20)")
+    else:
+        summary.merge_cells('A1:R1')
+        summary['A1'] = f'{semester_text(semester)}教师分月课时统计表'
+        for i, title in enumerate(('序号', '院部', '教研室', '工号', '教师姓名'), 1):
+            summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
+            summary.cell(2, i, title)
+        summary.merge_cells('F2:O2')
+        summary['F2'] = '月份'
+        for i, (title, formula) in enumerate((('理论课学时合计', '=SUM(F6,H6,J6,L6,N6)'), ('实践类学时合计', '=SUM(G6,I6,K6,M6,O6)'), ('合计总学时', '=P6+Q6')), 16):
+            summary.merge_cells(start_row=2, start_column=i, end_row=4, end_column=i)
+            summary.cell(2, i, title)
+            summary.cell(6, i, formula)
+        summary['B5'] = '全称'
+        summary['D5'] = '务必准确，尤其是0开头的，不要少了'
+        summary['A6'] = 1
+        for i, v in enumerate((teacher.get('college'), teacher.get('department'), employee_id, employee_name), 2):
+            summary.cell(6, i, v)
+        for index, (name, _, _) in enumerate(month_groups):
+            summary.merge_cells(start_row=3, start_column=6 + 2 * index, end_row=3, end_column=7 + 2 * index)
+            summary.cell(3, 6 + 2 * index, name)
+            for j, title in enumerate(('理论课时数', '实践类课时数')):
+                summary.cell(4, 6 + 2 * index + j, title)
+                m = monthly_columns[name]
+                summary.cell(6, 6 + 2 * index + j, f"=SUM('{name}'!{m}5:{m}10)" if j == 0 else f"=SUM('{name}'!{m}14:{m}20)")
+        summary['B17'] = '统计人：'
+        summary['G17'] = '审核人：'
+        summary['P17'] = '院（部）领导审批：'
+        for col_letter, width in {'A': 4.2, 'B': 10.2, 'D': 9.0, 'E': 10.5, 'F': 7.2, 'N': 12.1, 'P': 8.9}.items():
+            summary.column_dimensions[col_letter].width = width
+        for r in range(1, 18):
+            summary.row_dimensions[r].height = {1: 23.2, 2: 17.6, 3: 17.6, 4: 28.0, 5: 17.6, 15: 17.6, 16: 17.6, 17: 17.6}.get(r, 27.0)
     for sheet in workbook:
         for row in sheet.iter_rows():
             for cell in row:
@@ -1060,7 +1112,7 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                     cell.font = Font(name='宋体', size=16, bold=True)
                     cell.alignment = center
                     cell.border = frame
-                elif sheet is not summary and cell.row in (22, 23, 24):
+                elif sheet is not summary and cell.row in note_rows:
                     cell.font = Font(name='宋体', size=12)
                     cell.alignment = note_align if cell.column == 1 else center
                     cell.border = Border()
@@ -1068,6 +1120,8 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
                     cell.font = Font(name='宋体', size=9 if sheet is summary else 12)
                     cell.alignment = center
                     cell.border = frame
+    workbook.calculation.fullCalcOnLoad = True
+    workbook.calculation.forceFullCalc = True
     validate_export_formulas(workbook)
     output = io.BytesIO()
     workbook.save(output)
@@ -1090,193 +1144,10 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
         )
     if not rows:
         raise AppError(f"{semester_text(semester)}没有从平台查询到该教师的个人学时数据", "SEMESTER_DATA_MISSING", 404)
-    if semester.endswith("-1"):
-        return fall_personal_hours(workbook, employee_id, employee_name, semester, dict(rows[0]), [dict(e) for e in event_rows])
-    by_month = {r["month_key"]: dict(r) for r in rows}
-    first = dict(rows[0]) if rows else {"college":"", "department":""}
-    summary_sheet = workbook["表1-统计表"]
-    summary_sheet["A1"] = f"{semester_text(semester)}教师分月课时统计表"
-    summary_sheet["B5"] = first.get("college", "")
-    summary_sheet["C5"] = first.get("department", "")
-    summary_sheet["D5"] = employee_id
-    summary_sheet["E5"] = employee_name
-    is_fall = semester.endswith("-1")
-    month_names = ["9月", "10月", "11月", "12-1月"] if is_fall else ["3月", "4月", "5月", "6-7月"]
-    mapping = [(month_names[0], "F", "G"), (month_names[1], "H", "I"), (month_names[2], "J", "K"), (month_names[3], "L", "M")]
-    for month, theory_col, practice_col in mapping:
-        data = by_month.get(month, {})
-        summary_sheet[f"{theory_col}5"] = float(data.get("theory_hours", 0))
-        summary_sheet[f"{practice_col}5"] = float(data.get("practice_hours", 0))
-    for cell_ref, month in zip(("F3", "H3", "J3", "L3"), month_names):
-        summary_sheet[cell_ref] = month
-    summary_sheet["N5"] = "=F5+H5+J5+L5"
-    summary_sheet["O5"] = "=G5+I5+K5+M5"
-    summary_sheet["P5"] = "=N5+O5"
-    original_names = ("3月", "4月", "5月", "6-7月")
-    layouts = (
-        [(["D","E","F","G","H"],"I"),(["J","K","L","M","N"],"O"),(["P","Q","R","S","T"],"U"),(["V","W"],"X")],
-        [(["D","E","F"],"G"),(["H","I","J","K"],"L"),(["M","N","O","P","Q"],"R"),(["S","T","U","V","W"],"X"),(["Y","Z"],"AA")],
-        [(["D","E","F"],"G"),(["H","I","J","K","L"],"M"),(["N","O","P","Q","R"],"S"),(["T","U","V","W","X"],"Y")],
-        [(["D","E","F","G","H"],"I"),(["J","K","L","M","N"],"O"),(["P","Q","R","S"],"T"),(["U","V","W","X","Y"],"Z"),(["AA","AB","AC","AD","AE"],"AF")],
-    )
-    row_total_columns = ("Y", "AB", "Z", "AG")
-    aggregate_columns = ("Z", "AC", "AA", "AH")
-    month_events = {month: [] for month in month_names}
-    for row in event_rows:
-        data = dict(row)
-        key = personal_month_key(data["event_date"], is_fall)
-        month_events[key].append(data)
-    term_start = None
-    max_academic_week = 0
-    for data in event_rows:
-        event_day = datetime.fromisoformat(data["event_date"]).date()
-        inferred_start = event_day - timedelta(days=(int(data["academic_week"]) - 1) * 7 + int(data["weekday"]) - 1)
-        term_start = inferred_start if term_start is None else min(term_start, inferred_start)
-        max_academic_week = max(max_academic_week, int(data["academic_week"]))
-    for index, (old_name, month, theory_col, practice_col) in enumerate(zip(original_names, month_names, ("F","H","J","L"), ("G","I","K","M"))):
-        ws = workbook[old_name]
-        if ws.title != month:
-            ws.title = month
-        # The template title keeps two blanks ("学院（部）" and "教师") plus the
-        # template month; filings require both filled and the month must match
-        # the renamed sheet (fall sheets reuse the spring template layout).
-        ws["A1"] = f"         {first.get('college', '')}       {employee_name}{month}申报工作量表"
-        # The template's note block must survive the export: note 1 is the
-        # school's mandatory filing instruction (period format 1-2, 3-4, ...).
-        # Notes 2-5 hold the spring semester calendar, which matches spring
-        # exports as-is. For fall exports the spring calendar would mislead,
-        # so notes 2-5 are replaced by the National Day holiday note that
-        # matches the schedule-event filter.
-        if is_fall:
-            ws["A22"] = "      2.国庆节：10月1日至10月7日放假，共7天。"
-            for row_number in (23, 24, 25):
-                for column in range(1, ws.max_column + 1):
-                    cell_obj = ws.cell(row_number, column)
-                    if cell_obj.__class__.__name__ != "MergedCell":
-                        cell_obj.value = None
-        for row_number in list(range(5, 11)) + list(range(14, 21)):
-            for column in range(1, ws.max_column + 1):
-                cell_obj = ws.cell(row_number, column)
-                if cell_obj.coordinate not in ws.merged_cells:
-                    cell_obj.value = None
-        events = month_events[month]
-        week_dates = {}
-        if term_start is not None:
-            for academic_week in range(1, max_academic_week + 1):
-                week_start = term_start + timedelta(days=(academic_week - 1) * 7)
-                expanded = []
-                for day_offset in range(5):
-                    iso_day = (week_start + timedelta(days=day_offset)).isoformat()
-                    if personal_month_key(iso_day, is_fall) == month:
-                        expanded.append(iso_day)
-                if expanded:
-                    week_dates[academic_week] = expanded
-        weeks = sorted(week_dates)
-        layout = layouts[index]
-        week_slot = {week: min(position, len(layout)-1) for position, week in enumerate(weeks)}
-        date_columns = {}
-        actual_dates = sorted({event['event_date'] for event in events})
-        date_weeks = {event['event_date']: event['academic_week'] for event in events}
-        slot_dates = [[d for d in actual_dates if week_slot.get(date_weeks[d]) == slot]
-                      for slot in range(len(layout))]
-        compact = any(len(days) > len(cols) for days, (cols, _) in zip(slot_dates, layout))
-        if compact:
-            remaining = iter(actual_dates)
-            from itertools import islice
-            slot_dates = [list(islice(remaining, len(cols))) for cols, _ in layout]
-        for day_cols, weekly_col in layout:
-            for header_row in (3, 12):
-                ws[f"{day_cols[0]}{header_row}"] = None
-                ws[f"{weekly_col}{header_row}"] = None
-            for day_col in day_cols:
-                ws[f"{day_col}4"] = None
-                ws[f"{day_col}13"] = None
-        for position, (day_cols, total_col) in enumerate(layout):
-            assigned = [week for week, slot in week_slot.items() if slot == position]
-            dates = sorted({d for week in assigned for d in week_dates[week]})
-            specific = compact or len(assigned) > 1 or len(dates) > len(day_cols) or any(d not in dates for d in slot_dates[position])
-            if specific:
-                dates = slot_dates[position]
-                assigned = sorted({date_weeks[d] for d in dates})
-            if dates:
-                date_label = f"{int(dates[0][5:7])}月{int(dates[0][8:10])}日--{int(dates[-1][5:7])}月{int(dates[-1][8:10])}日"
-                week_label = "、".join(chinese_week(week) for week in assigned)
-                ws[f"{day_cols[0]}3"] = date_label
-                ws[f"{day_cols[0]}12"] = date_label
-                ws[f"{total_col}3"] = week_label
-                ws[f"{total_col}12"] = week_label
-            for d, col in zip(dates, day_cols):
-                date_columns[d] = (position, col)
-                day = datetime.fromisoformat(d).isoweekday()
-                heading = f"周{'一二三四五六日'[day-1]}"
-                if specific:
-                    heading = f"{d[5:7]}/{d[8:]} {heading}"
-                ws[f"{col}4"] = heading
-                ws[f"{col}13"] = heading
-        section_columns = {kind: date_columns for kind in ("theory", "practice")}
-        if len(actual_dates) > sum(len(cols) for cols, _ in layout):
-            for kind, header in (("theory", 3), ("practice", 12)):
-                days = sorted({e['event_date'] for e in events if e['category'] == kind})
-                if len(days) > sum(len(cols) for cols, _ in layout):
-                    raise AppError(f"{month}授课日期超过模板栏数", "PERSONAL_TEMPLATE_OVERFLOW", 422)
-                section_columns[kind] = {}
-                for pos, (cols, subtotal) in enumerate(layout):
-                    chunk, days = days[:len(cols)], days[len(cols):]
-                    ws[f"{cols[0]}{header}"] = (f"{chunk[0][5:]} 至 {chunk[-1][5:]}" if chunk else None)
-                    ws[f"{subtotal}{header}"] = "、".join(chinese_week(w) for w in sorted({date_weeks[d] for d in chunk})) or None
-                    for i, col in enumerate(cols):
-                        d = chunk[i] if i < len(chunk) else None
-                        ws[f"{col}{header+1}"] = f"{d[5:].replace('-', '/')} 周{'一二三四五六日'[datetime.fromisoformat(d).weekday()]}" if d else None
-                        if d:
-                            section_columns[kind][d] = (pos, col)
-        grouped = {"theory": {}, "practice": {}}
-        for event in events:
-            key = (event["course"], event["class_name"], event["student_count"])
-            grouped[event["category"]].setdefault(key, []).append(event)
-        if len(grouped["theory"]) > 6 or len(grouped["practice"]) > 7:
-            raise AppError(
-                f"{month}个人学时明细超过模板容量（理论最多6行、实践最多7行），已停止导出以避免漏数据",
-                "PERSONAL_TEMPLATE_OVERFLOW", 422,
-            )
-        total_col = row_total_columns[index]
-        for category, start_row, max_rows in (("theory",5,6),("practice",14,7)):
-            for offset, (key, course_events) in enumerate(list(grouped[category].items())[:max_rows]):
-                row_number = start_row + offset; course, class_name, students = key
-                ws[f"A{row_number}"] = course; ws[f"B{row_number}"] = class_name; ws[f"C{row_number}"] = students
-                by_slot = {}
-                for event in course_events:
-                    slot, col = section_columns[category][event['event_date']]
-                    if col:
-                        cell = ws[f"{col}{row_number}"]
-                        # Several academic weeks can share the template's final
-                        # displayed week group. Keep the daily label readable by
-                        # listing each period once; weekly formulas below still
-                        # count every underlying event.
-                        existing = [part.strip() for part in str(cell.value or "").split(",") if part.strip()]
-                        label = event["periods"]
-                        if label not in existing:
-                            existing.append(label)
-                        cell.value = ",".join(existing)
-                    by_slot.setdefault(slot, []).append(float(event["hours"]))
-                weekly_cells = []
-                for slot, (_, weekly_col) in enumerate(layout):
-                    values = by_slot.get(slot, [])
-                    if values:
-                        ws[f"{weekly_col}{row_number}"] = "=" + "+".join(str(int(v) if v.is_integer() else v) for v in values)
-                        weekly_cells.append(f"{weekly_col}{row_number}")
-                ws[f"{total_col}{row_number}"] = "=" + "+".join(weekly_cells) if weekly_cells else 0
-        aggregate_col = aggregate_columns[index]
-        ws[f"{aggregate_col}3"] = f"{month}合计"
-        ws[f"{aggregate_col}5"] = f'="一共"&SUM({total_col}5:{total_col}10)&"节"'
-        ws[f"{aggregate_col}13"] = f'="一共"&SUM({total_col}14:{total_col}20)&"节"'
-        summary_sheet[f"{theory_col}5"] = f"=SUM('{month}'!{total_col}5:{total_col}10)"
-        summary_sheet[f"{practice_col}5"] = f"=SUM('{month}'!{total_col}14:{total_col}20)"
-    output = io.BytesIO()
-    workbook.calculation.fullCalcOnLoad = True
-    workbook.calculation.forceFullCalc = True
-    validate_export_formulas(workbook)
-    workbook.save(output)
-    return output.getvalue()
+    if semester.endswith("-1") or semester.endswith("-2"):
+        raw = fall_personal_hours(workbook, employee_id, employee_name, semester, dict(rows[0]), [dict(e) for e in event_rows])
+        output = io.BytesIO(raw)
+        return output.getvalue()
 
 
 def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str, semester: str) -> bytes:
