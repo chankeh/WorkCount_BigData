@@ -1004,18 +1004,6 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         ws['A22'] = '备注：1.教师个人报工作量，每周每天上报上课时间（某节，例如：1-2、3-4、5-6、5-7等）。'
         ws['A23'] = '2.国庆节：10月1日至10月7日放假。'
         ws['A24'] = '3.元旦：1月1日至1月3日放假，共3天。'
-        tail_col, tail_row = {'9月': ('D', 30), '10月': ('H', 29), '11月': ('J', 33), '12月': ('I', 29), '1月': ('G', 28)}[name]
-        ws[f'{tail_col}{tail_row}'] = '理论'
-        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row}'] = '实践'
-        ws[f'{tail_col}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'theory' and (d.year, d.month) == (y, month))
-        ws[f'{letter(column_index_from_string(tail_col) + 1)}{tail_row + 1}'] = sum(e['hours'] for d in grouped for e in grouped[d] if e['category'] == 'practice' and (d.year, d.month) == (y, month))
-        detail_row = tail_row + 1
-        for kind in ('theory', 'practice'):
-            for (course, class_name, _), records in by_kind[kind].items():
-                ws.cell(detail_row, 9, course)
-                ws.cell(detail_row, 10, class_name)
-                ws.cell(detail_row, 12, sum(e['hours'] for _, e in records))
-                detail_row += 1
         for i, width in {1: 16.7, 2: 17.5, 3: 5.4, monthly: 13.5, overall: 11.5}.items():
             ws.column_dimensions[letter(i)].width = width
         for _, days, subtotal in week_groups:
