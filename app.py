@@ -1003,7 +1003,10 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             ws['A1'] = f"{teacher.get('college', '')}　{employee_name}{name}申报工作量表"
         else:
             ws['A1'] = f"         {teacher.get('college', '')}       {employee_name}{name}申报工作量表"
-        for top, bottom, header in ((3, 4, '理论课程名称'), (12, 13, '实践类课程名称')):
+        # The template itself labels both header blocks "实践类课程名称"
+        # (verbatim, including the theory block), so keep its exact wording.
+        theory_header = '实践类课程名称' if not is_fall else '理论课程名称'
+        for top, bottom, header in ((3, 4, theory_header), (12, 13, '实践类课程名称')):
             for i, title in enumerate((header, '班级', '人数'), 1):
                 ws.merge_cells(start_row=top, start_column=i, end_row=bottom, end_column=i)
                 ws.cell(top, i, title)
