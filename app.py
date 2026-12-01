@@ -189,7 +189,8 @@ def db() -> sqlite3.Connection:
 
 
 def init_db(seed_demo: bool = False) -> None:
-    DATA.mkdir(exist_ok=True)
+    if not DATA.is_dir():
+        DATA.mkdir(exist_ok=True)
     with db() as conn:
         conn.executescript(SCHEMA)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
@@ -1006,6 +1007,11 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
             present_weekdays = sorted({int(datetime.fromisoformat(d).isoweekday()) for d in dates})
             if len(day_cols) >= 5:
                 present_weekdays = [1,2,3,4,5]
+            required_days = {int(event["weekday"]) for event in events if event["academic_week"] in assigned}
+            if len(present_weekdays) > len(day_cols) or not required_days.issubset(present_weekdays):
+                present_weekdays = sorted(required_days)
+            if len(present_weekdays) > len(day_cols):
+                raise AppError(f"{month}{week_label}上课天数超过模板列数，无法完整展示每日明细", "PERSONAL_TEMPLATE_OVERFLOW", 422)
             for col, weekday in zip(day_cols, present_weekdays):
                 weekday_columns[(position, weekday)] = col
                 ws[f"{col}4"] = f"周{'一二三四五六日'[weekday-1]}"
@@ -1035,8 +1041,11 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                         # listing each period once; weekly formulas below still
                         # count every underlying event.
                         existing = [part.strip() for part in str(cell.value or "").split(",") if part.strip()]
-                        if event["periods"] not in existing:
-                            existing.append(event["periods"])
+                        label = event["periods"]
+                        if slot == len(layout) - 1 and len(weeks) > len(layout):
+                            label = f"{event['event_date'][5:].replace('-', '/')} {label}"
+                        if label not in existing:
+                            existing.append(label)
                         cell.value = ",".join(existing)
                     by_slot.setdefault(slot, []).append(float(event["hours"]))
                 weekly_cells = []
@@ -1047,6 +1056,7 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
                         weekly_cells.append(f"{weekly_col}{row_number}")
                 ws[f"{total_col}{row_number}"] = "=" + "+".join(weekly_cells) if weekly_cells else 0
         aggregate_col = aggregate_columns[index]
+        ws[f"{aggregate_col}3"] = f"{month}合计"
         ws[f"{aggregate_col}5"] = f'="一共"&SUM({total_col}5:{total_col}10)&"节"'
         ws[f"{aggregate_col}13"] = f'="一共"&SUM({total_col}14:{total_col}20)&"节"'
         summary_sheet[f"{theory_col}5"] = f"=SUM('{month}'!{total_col}5:{total_col}10)"

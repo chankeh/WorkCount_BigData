@@ -241,8 +241,8 @@ class CalculationTests(unittest.TestCase):
         <div>注1：[X]集中实训、[6周]、班级A(第1批50人)</div>
         """
         events = platform_sync.parse_schedule_events(html, 2025, 1, "1", "教师")
-        self.assertEqual(len(events), 2)
-        self.assertEqual([event["event_date"] for event in events], ["2026-04-06", "2026-04-07"])
+        # The school calendar excludes April 6 (Qingming); April 7 remains.
+        self.assertEqual([event["event_date"] for event in events], ["2026-04-07"])
         self.assertFalse(any(event["periods"] == "1-6" for event in events))
 
     def test_personal_hours_combined_weeks_keep_one_label_and_sum_both(self):
@@ -259,7 +259,7 @@ class CalculationTests(unittest.TestCase):
         raw = app.exact_personal_hours_xlsx("1", "教师", "2025-2026-2", months, events)
         workbook = load_workbook(io.BytesIO(raw), data_only=False)
         sheet = workbook["6-7月"]
-        self.assertEqual(sheet["AA14"].value, "5-6")
+        self.assertEqual(sheet["AA14"].value, "06/29 5-6,07/06 5-6")
         self.assertEqual(sheet["AF14"].value, "=2+2")
         self.assertEqual(sheet["AF3"].value, "第十七周、第十八周")
         self.assertEqual(sheet["AA3"].value, sheet["AA12"].value)

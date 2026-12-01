@@ -335,6 +335,14 @@ def parse_schedule_events(html, year, term, employee_id, employee_name):
             for week in data["weeks"]:
                 event_date=start+timedelta(days=(week-1)*7+weekday-1)
                 if is_national_day_holiday(event_date): continue
+                # The school's 2025-26 spring filing calendar explicitly suspends
+                # teaching for Qingming, sports days/Labour Day and Dragon Boat.
+                if semester == "2025-2026-2" and (
+                    date(2026, 4, 4) <= event_date <= date(2026, 4, 6)
+                    or date(2026, 4, 29) <= event_date <= date(2026, 5, 5)
+                    or date(2026, 6, 19) <= event_date <= date(2026, 6, 21)
+                ):
+                    continue
                 key=(week,weekday,data["course"],data["class_name"],data["periods"])
                 if key in seen: continue
                 seen.add(key); events.append({"semester":semester,"employee_id":employee_id,"employee_name":employee_name,
