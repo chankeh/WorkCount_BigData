@@ -201,9 +201,17 @@ def num(value, default=0.0):
 def parse_theory(html, semester, employee_id, employee_name):
     items=[]; repeats=Counter()
     for row in table_rows(html):
-        if len(row) < 19 or not row[0].isdigit() or not re.search(r"\[[^]]+\]", row[2]): continue
-        match=re.match(r"\[([^]]+)\](.*)", row[2]); code, course=match.group(1).strip(), match.group(2).strip()
-        people=num(row[17]); class_name=row[18].strip(); total=num(row[4]); lecture=num(row[5])
+        if len(row) < 10: continue
+        # The theory-task report lists "[code]course" in one cell; locate it by
+        # pattern instead of a fixed column so a shifted serial column does not
+        # drop the whole semester (which would lose course codes on fallback).
+        col=next((i for i,v in enumerate(row[:4]) if re.match(r"\[[A-Z0-9]+\]", str(v).strip())),None)
+        if col is None: continue
+        offset=col-2
+        pick=lambda i: row[i+offset] if 0<=i+offset<len(row) else ""
+        match=re.match(r"\[([^]]+)\](.*)", row[col].strip()); code, course=match.group(1).strip(), match.group(2).strip()
+        people=num(pick(17)); class_name=str(pick(18)).strip(); total=num(pick(4)); lecture=num(pick(5))
+        if not course or not class_name: continue
         nonlecture=max(0.0, total-lecture)
         repeat_key=(code, course); repeat=1.0 if repeats[repeat_key] == 0 else .9; repeats[repeat_key]+=1
         category=1.2 if ("本" in class_name or "专升本" in class_name) else 1.0
@@ -663,7 +671,16 @@ def main():
             progress(78+int(18*schedule_index/max(1,len(schedules))),f"正在计算第 {schedule_index+1}/{len(schedules)} 个学期")
             semester=semester_key(year,term); month_values,notes=parse_schedule_hours(html,year,term)
             if semester not in theory_semesters:
-                items.extend(parse_schedule_theory(html,semester,employee_id,employee_name))
+                # The timetable page carries no course codes, so borrow them by
+                # course name from the theory-task rows captured in this same
+                # sync (other semesters were fetched too); codes are stable
+                # across terms for the same course.
+                known_codes={re.sub(r"\s+","",x["course"]):x["course_code"] for x in items
+                             if x["kind"]=="theory" and x.get("course_code")}
+                fallback=parse_schedule_theory(html,semester,employee_id,employee_name)
+                for item in fallback:
+                    item["course_code"]=known_codes.get(re.sub(r"\s+","",item["course"]),"")
+                items.extend(fallback)
             term_events=parse_schedule_events(html,year,term,employee_id,employee_name); schedule_events.extend(term_events)
             event_monthly=defaultdict(lambda:[0.0,0.0])
             for event in term_events:

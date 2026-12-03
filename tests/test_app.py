@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import io
+import re
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -393,5 +394,33 @@ class CalculationTests(unittest.TestCase):
         self.assertEqual(dates, ["2026-10-08", "2026-10-08"])
         self.assertTrue(all(not (e["event_date"][5:7] == "10" and int(e["event_date"][8:10]) <= 7) for e in events))
 
+
+    def test_parse_theory_locates_code_column_even_without_serial(self):
+        # No serial column: "[code]course" shifts one cell left; codes must survive.
+        # Standard layout is [serial, x, [code]course, ..., people@17, class@18];
+        # dropping the first two cells shifts everything left by two.
+        html = """
+        <table><tr><td>[3243101601]Python程序设计</td><td>a</td><td>b</td><td>64</td><td>32</td><td>x</td><td>x</td><td>x</td><td>x</td><td>x</td>
+        <td>x</td><td>x</td><td>x</td><td>x</td><td>x</td><td>43</td><td>26大数据本2（春）</td></tr></table>
+        """
+        items = platform_sync.parse_theory(html, "2026-2027-1", "1", "教师")
+        self.assertEqual([(i["course"], i["course_code"], i["class_name"], i["student_count"]) for i in items],
+                         [("Python程序设计", "3243101601", "26大数据本2（春）", 43)])
+
+    def test_schedule_fallback_borrows_course_code_by_course_name(self):
+        theory_html = """
+        <table><tr><td>1</td><td>x</td><td>[3243101601]Python程序设计</td><td>a</td><td>b</td><td>64</td><td>32</td><td>x</td><td>x</td><td>x</td><td>x</td>
+        <td>x</td><td>x</td><td>x</td><td>x</td><td>x</td><td>x</td><td>43</td><td>26大数据本2（春）</td></tr></table>
+        """
+        items = platform_sync.parse_theory(theory_html, "2025-2026-2", "1", "教师")
+        known = {re.sub(r"\s+", "", x["course"]): x["course_code"] for x in items if x["kind"] == "theory" and x.get("course_code")}
+        schedule_html = """
+        <div id="015">Python程序设计 考试 必修课 [4-20]周 1-2节 43 敏行楼6-103 本部（中心校区） 26大数据本2（春）</div>
+        """
+        fallback = platform_sync.parse_schedule_theory(schedule_html, "2026-2027-1", "1", "教师")
+        self.assertEqual([x["course_code"] for x in fallback], [""])
+        for item in fallback:
+            item["course_code"] = known.get(re.sub(r"\s+", "", item["course"]), "")
+        self.assertEqual([x["course_code"] for x in fallback], ["3243101601"])
 
 if __name__ == "__main__": unittest.main()
