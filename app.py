@@ -436,6 +436,9 @@ def sync_from_platform(payload: dict, persist: bool = False, progress_callback=N
     result = connector_result(stdout, stderr, proc.returncode, "平台连接器未能正常启动")
     if proc.returncode or result.get("error"):
         raise AppError(result.get("error") or "平台同步失败", "PLATFORM_SYNC_FAILED", 502)
+    for line in (stderr or "").splitlines():
+        if line.strip():
+            LOG.warning("platform connector: %s", line.strip())
     actual_id = str(result.get("employee_id") or "").strip()
     actual_name = str(result.get("employee_name") or "").strip()
     if requested_id and actual_id and requested_id != actual_id:
@@ -1046,15 +1049,15 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             ws['A23'] = '      3.劳动节：4月29日-30日运动会停课，5月1日至5月5日放假，共7天。'
             ws['A24'] = '      4.端午节：6月19日至6月21日放假，共3天。'
             ws['A25'] = '      5.公选课开课时间为4月7日（周二）。'
-        for i, width in {1: 16.7, 2: 17.5, 3: 5.4, monthly: 13.5, overall: 11.5}.items():
+        for i, width in {1: 16.68, 2: 17.5, 3: 5.39, monthly: 13.5, overall: 11.5}.items():
             ws.column_dimensions[letter(i)].width = width
         for _, days, subtotal in week_groups:
             label = f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日'
             need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
-            per = max(5.4, round(need / len(days) + 0.7, 1))
+            per = max(5.39, round(need / len(days) + 0.7, 1))
             for d in days:
                 ws.column_dimensions[letter(columns[d])].width = per
-            ws.column_dimensions[letter(subtotal)].width = 9.4
+            ws.column_dimensions[letter(subtotal)].width = 9.39
         for row_index in range(1, 28):
             ws.row_dimensions[row_index].height = 53.0 if row_index == 4 else (18.0 if row_index in note_rows else 17.6)
         ws.sheet_properties.pageSetUpPr.fitToPage = True

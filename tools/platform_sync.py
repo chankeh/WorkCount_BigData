@@ -199,7 +199,7 @@ def num(value, default=0.0):
 
 
 def parse_theory(html, semester, employee_id, employee_name):
-    items=[]; repeats=Counter()
+    items=[]; repeats=Counter(); warnings=[]
     for row in table_rows(html):
         if len(row) < 10: continue
         # The theory-task report lists "[code]course" in one cell; locate it by
@@ -212,6 +212,12 @@ def parse_theory(html, semester, employee_id, employee_name):
         match=re.match(r"\[([^]]+)\](.*)", row[col].strip()); code, course=match.group(1).strip(), match.group(2).strip()
         people=num(pick(17)); class_name=str(pick(18)).strip(); total=num(pick(4)); lecture=num(pick(5))
         if not course or not class_name: continue
+        # Column drift guard: the school report has fixed column order, so a
+        # layout change shifts these indexes and silently zeroes hours. Surface
+        # it instead of exporting a workload of 0.
+        numeric_after=any(num(v)>0 for v in row[col+1:])
+        if total<=0 and numeric_after:
+            warnings.append(f"{semester} 课程 {course}（{class_name}）总学时为0但行内存在其他数值，报告列序可能已变化，请核对工作量学时")
         nonlecture=max(0.0, total-lecture)
         repeat_key=(code, course); repeat=1.0 if repeats[repeat_key] == 0 else .9; repeats[repeat_key]+=1
         category=1.2 if ("本" in class_name or "专升本" in class_name) else 1.0
@@ -220,6 +226,8 @@ def parse_theory(html, semester, employee_id, employee_name):
           "experiment_hours":nonlecture,"experiment_students":max(50,min(75,people)),"category_coeff":category,
           "repeat_coeff":repeat,"course_coeff":1,"online_coeff":1,"practice_coeff":0,"weeks":0,
           "instructors":1,"enterprise_coeff":1,"manual_workload":0,"source":"平台:承担理论课程"})
+    if warnings:
+        sys.stderr.write("\n".join(warnings)+"\n")
     return items
 
 
