@@ -552,13 +552,13 @@ def open_schedule_page(driver):
     url=BASE+"/wjstgdfw/jxap.jxapb.html?menucode=T20201"
     try:
         driver.get(url)
-        return semester_options(driver,15)
+        return semester_options(driver,20)
     except Exception:
         try:
             driver.get(BASE+"/frame/homes.action")
             driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
             driver.get(url)
-            return semester_options(driver,25)
+            return semester_options(driver,30)
         except Exception as exc:
             raise RuntimeError(
                 "登录成功，但青果“教学安排”页面的学期下拉框加载超时；"
@@ -578,20 +578,23 @@ def theory_semester_options(driver):
         EC.frame_to_be_available_and_switch_to_it("frame_1"),
         "青果教师任务页面未在 20 秒内加载出 frame_1，请稍后重试",
     )
+    def read_options(current):
+        try:
+            values=[
+                (option.get_attribute("value"),option.text.strip())
+                for option in Select(current.find_element(By.ID,"sel_xnxq")).options
+                if option.get_attribute("value")
+            ]
+            return values or False
+        except Exception:
+            return False
     try:
-        WebDriverWait(driver,15).until(
-            EC.presence_of_element_located((By.ID,"sel_xnxq")),
-            "青果理论任务页面的学期下拉框未在 15 秒内加载完成，请稍后重试",
+        options=WebDriverWait(driver,25).until(
+            read_options,
+            "青果教师任务页面的学期下拉框没有返回可用学期，请稍后重试",
         )
-        options=[
-            (option.get_attribute("value"),option.text.strip())
-            for option in Select(driver.find_element(By.ID,"sel_xnxq")).options
-            if option.get_attribute("value")
-        ]
     finally:
         driver.switch_to.default_content()
-    if not options:
-        raise RuntimeError("青果教师任务页面没有返回可用学期，请稍后重试")
     return options
 
 
@@ -650,7 +653,19 @@ def main():
             print(json.dumps({"employee_id":employee_id,"employee_name":employee_name or employee_id,"authenticated":True},ensure_ascii=False))
             return
         progress(55 if mode == "catalog" else 10,"账号验证成功，正在读取可用学期")
-        available_options=theory_semester_options(driver) if mode == "catalog" else open_schedule_page(driver)
+        if mode == "catalog":
+            errors=[]
+            try:
+                available_options=open_schedule_page(driver)
+            except Exception as schedule_error:
+                errors.append(str(schedule_error))
+                try:
+                    available_options=theory_semester_options(driver)
+                except Exception as theory_error:
+                    errors.append(str(theory_error))
+                    raise RuntimeError("登录成功，但读取青果可用学期失败：" + "；".join(errors)) from theory_error
+        else:
+            available_options=open_schedule_page(driver)
         if mode == "catalog":
             progress(95,f"已读取 {len(available_options)} 个可用学期")
             print(json.dumps({"employee_id":employee_id,"employee_name":employee_name or employee_id,"college":"","semesters":[semester_key(*map(int,value.split(","))) for value,_ in available_options],"cookies":session_cookies(driver)},ensure_ascii=False))
