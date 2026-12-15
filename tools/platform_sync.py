@@ -564,24 +564,62 @@ def semester_options(driver, timeout=12):
 
 
 def open_schedule_page(driver):
-    """Open the semester selector directly; retain the old homepage warm-up only as fallback."""
+    """Warm up the portal menu before opening the schedule report.
+
+    The direct report URL returns the school's 405 error page until the menu
+    has been visited in this session. The old code tried the direct URL first
+    and waited 20s for a dropdown that could never appear; warm up first and
+    keep the direct URL only as a fallback.
+    """
     url=BASE+"/wjstgdfw/jxap.jxapb.html?menucode=T20201"
     try:
+        driver.get(BASE+"/frame/homes.action")
+        driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
         driver.get(url)
-        return semester_options(driver,20)
+        return semester_options(driver,30)
     except Exception:
-        save_login_debug(driver,"schedule-first")
+        save_login_debug(driver,"schedule-warmup")
         try:
-            driver.get(BASE+"/frame/homes.action")
-            driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
             driver.get(url)
-            return semester_options(driver,30)
+            return semester_options(driver,15)
         except Exception as exc:
-            save_login_debug(driver,"schedule-fallback")
+            save_login_debug(driver,"schedule-direct")
             raise RuntimeError(
                 "登录成功，但青果“教学安排”页面的学期下拉框加载超时；"
                 "请确认浏览器能正常打开 https://qgjw.suet.edu.cn 后重试"
             ) from exc
+
+
+def open_schedule_page_for_value(driver, value, label):
+    """Open the schedule page and select a known semester without waiting for
+    the platform's asynchronously populated dropdown. The report itself still
+    waits for its own content."""
+    url=BASE+"/wjstgdfw/jxap.jxapb.html?menucode=T20201"
+    def form_ready(current):
+        try:
+            return bool(current.execute_script(
+                "return !!(document.getElementById('xnxq') && document.getElementById('btnQry'))"
+            ))
+        except Exception:
+            return False
+    try:
+        driver.get(BASE+"/frame/homes.action")
+        driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
+        driver.get(url)
+        WebDriverWait(driver,15).until(form_ready,"青果教学安排页面的查询表单未在 15 秒内加载完成")
+    except Exception:
+        driver.get(url)
+        WebDriverWait(driver,10).until(form_ready,"青果教学安排页面的查询表单未在 10 秒内加载完成")
+    driver.execute_script(
+        """
+        const s=document.getElementById('xnxq');
+        if(![...s.options].some(o=>o.value===arguments[0])) s.add(new Option(arguments[1],arguments[0]));
+        s.value=arguments[0];
+        s.dispatchEvent(new Event('change',{bubbles:true}));
+        """,
+        value, label,
+    )
+    return [(value,label)]
 
 
 def theory_semester_options(driver):
@@ -619,18 +657,42 @@ def theory_semester_options(driver):
     return options
 
 
+def wait_report_text(driver, expected_text="", timeout=20, message="", require_teacher=True):
+    """Wait with cheap DOM text checks, then fetch the report HTML once.
+
+    Polling driver.page_source on every 0.5s was expensive for large reports;
+    execute_script only reads document.body.innerText and readyState.
+    """
+    expected=re.sub(r"\s+","",expected_text or "")
+    def ready(current):
+        try:
+            return bool(current.execute_script(
+                r"""
+                const body = document.body;
+                const text = body ? (body.innerText || '') : '';
+                const compact = text.replace(/\s+/g, '');
+                if (document.readyState !== 'complete') return false;
+                if (arguments[1] && !text.includes('教师：')) return false;
+                return arguments[0] === '' || compact.includes(arguments[0]);
+                """,
+                expected, bool(require_teacher),
+            ))
+        except Exception:
+            return False
+    WebDriverWait(driver,timeout).until(
+        ready,
+        message or f"青果报表页面未在 {timeout} 秒内加载完成，请稍后重试",
+    )
+    return driver.page_source
+
+
 def read_report_frame(driver, frame_id="frmReport", expected_text="", timeout=20):
     """Wait for the report iframe body, not merely for the iframe element."""
     WebDriverWait(driver,timeout).until(EC.frame_to_be_available_and_switch_to_it((By.ID,frame_id)))
-    expected=re.sub(r"\s+","",expected_text or "")
-    def loaded(current):
-        html=current.page_source
-        compact=re.sub(r"\s+","",html)
-        if len(html)<5000 or "教师：" not in html: return False
-        if expected and expected not in compact: return False
-        return html
-    return WebDriverWait(driver,timeout).until(
-        loaded,
+    return wait_report_text(
+        driver,
+        expected_text,
+        timeout,
         f"青果报表页面（{frame_id}）未在 {timeout} 秒内加载完成，请稍后重试",
     )
 
@@ -686,6 +748,15 @@ def main():
                 except Exception as theory_error:
                     errors.append(str(theory_error))
                     raise RuntimeError("登录成功，但读取青果可用学期失败：" + "；".join(errors)) from theory_error
+        elif requested_semester:
+            semester_match=re.fullmatch(r"(\d{4})-(\d{4})-([12])",requested_semester)
+            if not semester_match:
+                raise RuntimeError(f"无法识别学期格式：{requested_semester}")
+            year=int(semester_match.group(1)); term=int(semester_match.group(3))-1
+            value=f"{year},{term}"
+            label=f"{year}-{year+1}学年第{'一' if term==0 else '二'}学期"
+            progress(15,f"正在读取教学安排：{label}")
+            available_options=open_schedule_page_for_value(driver,value,label)
         else:
             available_options=open_schedule_page(driver)
         if mode == "catalog":
@@ -709,7 +780,19 @@ def main():
             if dept: college=re.sub(r"\s+","",dept.group(1))
         if inferred_name: employee_name=inferred_name
 
-        driver.get(BASE+"/frame/jw/teacherstudentmenu.jsp?menucode=T201"); time.sleep(3); driver.switch_to.frame("frame_1")
+        driver.get(BASE+"/frame/jw/teacherstudentmenu.jsp?menucode=T201")
+        WebDriverWait(driver,10).until(
+            lambda current: current.execute_script("return typeof switchMenu === 'function'"),
+            "青果教师任务页面未在 10 秒内加载完成，请稍后重试",
+        )
+        WebDriverWait(driver,10).until(
+            EC.frame_to_be_available_and_switch_to_it("frame_1"),
+            "青果教师任务页面未在 10 秒内加载出 frame_1，请稍后重试",
+        )
+        WebDriverWait(driver,10).until(
+            EC.presence_of_element_located((By.ID,"sel_xnxq")),
+            "青果教师任务页面的学期下拉框未在 10 秒内加载完成，请稍后重试",
+        )
         terms=[(o.get_attribute("value"),o.text.strip()) for o in Select(driver.find_element(By.ID,"sel_xnxq")).options if o.get_attribute("value")]
         if requested_semester: terms=[option for option in terms if semester_key(*map(int,option[0].split(",")))==requested_semester]
         for term_index,(value,term_label) in enumerate(terms):
@@ -726,21 +809,27 @@ def main():
         try:
             year,term=next(iter(schedules))
             driver.get(BASE+"/frame/jw/teacherstudentmenu.jsp?menucode=T201")
-            WebDriverWait(driver,12).until(lambda current: current.execute_script("return typeof switchMenu === 'function'"))
+            WebDriverWait(driver,8).until(lambda current: current.execute_script("return typeof switchMenu === 'function'"))
             try: driver.execute_script("switchMenu('2','T20102','指导实践环节')")
             except Exception: pass
-            WebDriverWait(driver,12).until(EC.frame_to_be_available_and_switch_to_it((By.ID,"frame_2")))
-            WebDriverWait(driver,12).until(EC.presence_of_element_located((By.ID,"ActionForm")))
+            WebDriverWait(driver,8).until(EC.frame_to_be_available_and_switch_to_it((By.ID,"frame_2")))
+            WebDriverWait(driver,8).until(EC.presence_of_element_located((By.ID,"ActionForm")))
             for field_id in ("xn","xn1","xq","sel_xnxq"):
-                WebDriverWait(driver,12).until(EC.presence_of_element_located((By.ID,field_id)))
+                WebDriverWait(driver,8).until(EC.presence_of_element_located((By.ID,field_id)))
             value=f"{year},{term}"
             driver.execute_script(
                 "document.getElementById('xn').value=arguments[0]; document.getElementById('xn1').value=arguments[1]; document.getElementById('xq').value=arguments[2]; const s=document.getElementById('sel_xnxq'); const v=arguments[0]+','+arguments[2]; if(![...s.options].some(o=>o.value===v)) s.add(new Option(v,v)); s.value=v; document.getElementById('ActionForm').action='./jxrw.zdhj_rpt.jsp?random='+Math.random(); document.getElementById('ActionForm').target='frmReport'; document.getElementById('ActionForm').submit();",
                 str(year),str(year+1),str(term)
             )
-            WebDriverWait(driver,15).until(EC.frame_to_be_available_and_switch_to_it((By.ID,"frmReport")))
+            WebDriverWait(driver,10).until(EC.frame_to_be_available_and_switch_to_it((By.ID,"frmReport")))
             expected=f"{year}-{year+1}学年第{'一' if term==0 else '二'}学期"
-            html=WebDriverWait(driver,15).until(lambda current: current.page_source if expected in re.sub(r"\s+","",current.page_source) else False)
+            html=wait_report_text(
+                driver,
+                expected,
+                8,
+                "青果指导实践环节报表未在 8 秒内加载完成，将使用教学安排备注",
+                require_teacher=False,
+            )
             practice_current=parse_practice(html,semester_key(year,term),employee_id,employee_name)
         except Exception as exc:
             progress(76,f"实践环节报表未返回，将使用教学安排备注：{str(exc)[:80]}")
