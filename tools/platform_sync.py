@@ -533,6 +533,22 @@ def session_cookies(driver):
     ]
 
 
+def save_login_debug(driver, name):
+    """Save page HTML, URL and a screenshot when the platform pages fail."""
+    try:
+        directory=Path.cwd()/"data"/"login-debug"
+        directory.mkdir(parents=True,exist_ok=True)
+        (directory/f"{name}.html").write_text(driver.page_source or "",encoding="utf-8")
+        (directory/f"{name}.txt").write_text(f"url={driver.current_url}\ntitle={getattr(driver,'title','')}\n",encoding="utf-8")
+        try:
+            driver.save_screenshot(str(directory/f"{name}.png"))
+        except Exception:
+            pass
+        sys.stderr.write(f"login debug saved to {directory / name}\n")
+    except Exception:
+        pass
+
+
 def semester_options(driver, timeout=12):
     """Wait until the asynchronously populated semester selector has real values."""
     def read_options(current):
@@ -554,12 +570,14 @@ def open_schedule_page(driver):
         driver.get(url)
         return semester_options(driver,20)
     except Exception:
+        save_login_debug(driver,"schedule-first")
         try:
             driver.get(BASE+"/frame/homes.action")
             driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
             driver.get(url)
             return semester_options(driver,30)
         except Exception as exc:
+            save_login_debug(driver,"schedule-fallback")
             raise RuntimeError(
                 "登录成功，但青果“教学安排”页面的学期下拉框加载超时；"
                 "请确认浏览器能正常打开 https://qgjw.suet.edu.cn 后重试"
@@ -593,6 +611,9 @@ def theory_semester_options(driver):
             read_options,
             "青果教师任务页面的学期下拉框没有返回可用学期，请稍后重试",
         )
+    except Exception:
+        save_login_debug(driver,"teacher-frame")
+        raise
     finally:
         driver.switch_to.default_content()
     return options
@@ -652,6 +673,7 @@ def main():
         if mode == "auth":
             print(json.dumps({"employee_id":employee_id,"employee_name":employee_name or employee_id,"authenticated":True},ensure_ascii=False))
             return
+        save_login_debug(driver,"home")
         progress(55 if mode == "catalog" else 10,"账号验证成功，正在读取可用学期")
         if mode == "catalog":
             errors=[]
