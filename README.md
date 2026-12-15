@@ -28,7 +28,14 @@ macOS Apple Silicon 的压缩包在 `release/WorkCount-macOS-arm64.zip`，解压
 3. 每位教师只能使用自己的平台账号查询其本人数据；退出后可切换账号。
 4. 选择学期后可查看核算明细，并生成原格式 Excel。
 5. 个人学时表按周、日期和实际上课节次填写，例如 `1-2`、`3-4`、`5-7`，同时保留周合计、月合计和总表公式。
-6. 系统仅采用平台同步数据，不接受本地 Excel 导入作为数据来源。
+6. 理论任务、教学安排和个人学时事件来自平台；实践环节的指导教师人数和分组按学校原模板中的“实践教学安排表”校正（只统计纯数字工号的校内教师，HY/WP/Y 前缀的校外教师不计入指导教师分母），不接受用户本地 Excel 导入作为数据来源。
+7. 教师所在院部默认取青果报表的“部门”；教研室和岗位名称默认“大数据教研室 / 校内专任”，可按工号在 `data/teacher_profiles.json` 配置，或用 `WORKCOUNT_TEACHER_DEPARTMENT`、`WORKCOUNT_TEACHER_POST` 设置默认值。格式：
+
+   ```json
+   {"2020878": {"department": "大数据教研室", "post": "校内专任"}}
+   ```
+
+8. 校历（开学日、春季假期）在 `tools/term_calendar.py`。尚未配置的学期会明确报错，不会根据“3月第一个周一”之类的规则猜测日期；使用新学期前请先补充该文件。
 
 实时查询的数据只保存在当前服务器进程内存中；`data/workcount.db` 用于旧版演示和本地开发，不保存实时同步结果。服务器重启后须重新登录。导出的文件直接返回浏览器。
 
@@ -54,4 +61,4 @@ python3 -m unittest discover -s tests -v
 curl http://127.0.0.1:8765/health
 ```
 
-环境变量：`WORKCOUNT_HOST`、`WORKCOUNT_PORT`、`WORKCOUNT_DB`、`WORKCOUNT_CONNECTOR_PYTHON`、`WORKCOUNT_CHROME_BINARY`、`WORKCOUNT_SECURE_COOKIES`、`WORKCOUNT_MAX_LOGINS`。
+环境变量：`WORKCOUNT_HOST`、`WORKCOUNT_PORT`、`WORKCOUNT_DB`、`WORKCOUNT_CONNECTOR_PYTHON`、`WORKCOUNT_CHROME_BINARY`、`WORKCOUNT_SECURE_COOKIES`、`WORKCOUNT_MAX_LOGINS`、`WORKCOUNT_TEACHER_DEPARTMENT`、`WORKCOUNT_TEACHER_POST`。

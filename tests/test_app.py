@@ -3,8 +3,11 @@ import unittest
 import io
 import re
 import zipfile
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
+
+from openpyxl import load_workbook
 
 import app
 from tools import platform_sync
@@ -422,5 +425,132 @@ class CalculationTests(unittest.TestCase):
         for item in fallback:
             item["course_code"] = known.get(re.sub(r"\s+", "", item["course"]), "")
         self.assertEqual([x["course_code"] for x in fallback], ["3243101601"])
+
+    def test_practice_arrangement_rows_use_school_teacher_count_and_team_rows(self):
+        headers = ["年级", "院（系）/部", "专业", "班级名称", "环节", "环节类别", "周次", "实践地点", "指导教师", "学生人数"]
+        rows = [
+            ["2025", "人工智能学院", "x", "25大数据本3（夏）", "[C1]认知实习", "实习", "4-5", "x", "[1]教师甲/[2]教师乙/[WP3]外聘", "56"],
+            ["2025", "人工智能学院", "x", "25大数据本3（夏）", "[C1]认知实习", "实习", "4-5", "x", "[1]教师甲/[2]教师乙/[WP3]外聘", "56"],
+        ]
+        items = app.practice_items_from_rows(headers, rows, "2025-2026-2", "1", "教师")
+        self.assertEqual(len(items), 2)
+        item = items[0]
+        self.assertEqual(item["kind"], "training")
+        self.assertEqual(item["course"], "认知实习")
+        self.assertEqual(item["instructors"], 2)
+        self.assertEqual(item["weeks"], 2)
+        self.assertEqual(item["total_hours"], 20)
+        self.assertEqual(item["source"], "学校:实践教学安排表")
+        self.assertEqual(app.practice_label(item), "认知实习")
+
+    def test_practice_enrichment_replaces_aggregated_thesis_and_keeps_unmatched(self):
+        headers = ["年级", "院（系）/部", "专业", "班级名称", "环节", "环节类别", "周次", "实践地点", "指导教师", "学生人数"]
+        rows = [
+            ["2022", "x", "x", "22大数据本1春（博赛）", "[C1]毕业设计（论文、创作）", "毕业设计", "1-11", "x", "[1]教师甲/[HY2]外聘甲", "1"],
+            ["2022", "x", "x", "22大数据本1春（博赛）", "[C1]毕业设计（论文、创作）", "毕业设计", "1-11", "x", "[1]教师甲/[HY3]外聘乙", "1"],
+        ]
+        template_items = app.practice_items_from_rows(headers, rows, "2025-2026-2", "1", "教师")
+        theory = {"kind": "theory", "class_name": "x", "course": "课程A"}
+        aggregated = {"kind": "thesis", "class_name": "22大数据本1春（博赛）", "course": "毕业设计"}
+        unmatched = {"kind": "thesis", "class_name": "24大数据（专升本）1", "course": "毕业设计"}
+        records = app.enrich_practice_records([theory, aggregated, unmatched], "2025-2026-2", "1", "教师", template_items)
+        self.assertEqual(len(records), 4)
+        self.assertEqual(sum(1 for item in records if item["class_name"] == "22大数据本1春（博赛）"), 2)
+        self.assertIn(unmatched, records)
+        self.assertIn(theory, records)
+
+    def test_decision_export_fills_level_weekly_group_and_practice_labels(self):
+        base = {"employee_id": "1", "employee_name": "教师", "semester": "2025-2026-2"}
+        items = [
+            app.calculate({**base, "kind": "theory", "course": "Python高级应用", "class_name": "24大数据本1（春）", "course_code": "X", "student_count": 60, "total_hours": 46, "experiment_hours": 18, "experiment_students": 60, "category_coeff": 1.2, "repeat_coeff": 1, "course_coeff": 1, "online_coeff": 1, "practice_coeff": 0, "weeks": 0, "instructors": 1, "enterprise_coeff": 1, "manual_workload": 0, "source": "t"}),
+            app.calculate({**base, "kind": "training", "course": "Python程序设计实战", "class_name": "24大数据专1（夏）", "course_code": "Y", "student_count": 47, "total_hours": 10, "category_coeff": 1, "repeat_coeff": 1, "course_coeff": 1, "online_coeff": 1, "practice_coeff": .5, "weeks": 1, "instructors": 2, "enterprise_coeff": 1, "manual_workload": 0, "source": "t"}),
+            app.calculate({**base, "kind": "training", "course": "认知实习", "class_name": "25大数据本3（夏）", "course_code": "Z", "student_count": 56, "total_hours": 20, "category_coeff": 1, "repeat_coeff": 1, "course_coeff": 1, "online_coeff": 1, "practice_coeff": .5, "weeks": 2, "instructors": 2, "enterprise_coeff": 1, "manual_workload": 0, "source": "t"}),
+            app.calculate({**base, "kind": "thesis", "course": "毕业设计", "class_name": "24大数据（专升本）1", "course_code": "T", "student_count": 6, "total_hours": 36, "category_coeff": 1, "repeat_coeff": 1, "course_coeff": 1, "online_coeff": 1, "practice_coeff": 6, "weeks": 10, "instructors": 1, "enterprise_coeff": 1, "manual_workload": 0, "source": "t"}),
+        ]
+        events = [{"semester": "2025-2026-2", "course": "Python高级应用", "class_name": "24大数据本1（春）", "academic_week": week} for week in range(1, 17)]
+        teacher = {"college": "测试学院", "department": "测试教研室", "post": "测试岗位"}
+        workbook = load_workbook(io.BytesIO(app.exact_workload_xlsx(items, "1", "教师", "2025-2026-2", events, teacher)))
+        theory = workbook["校内教师理论工作量"]
+        practice = workbook["实践工作量"]
+        total = workbook["总工作量统计表"]
+        self.assertEqual(theory["O5"].value, "本科（春考）")
+        self.assertEqual(theory["R5"].value, 3)
+        self.assertEqual((theory["A5"].value, theory["B5"].value, theory["C5"].value, theory["F5"].value),
+                         ("测试学院", "测试学院", "测试教研室", "测试岗位"))
+        self.assertEqual(practice["A1"].value, "2025-2026学年第二学期实践教学工作量决算表")
+        self.assertEqual((practice["G6"].value, practice["G7"].value), ("集中实训", "认知实习"))
+        self.assertEqual(practice["Z8"].value, "两年制本科")
+        self.assertEqual((total["B3"].value, total["C3"].value, total["D3"].value, total["G3"].value),
+                         ("测试学院", "测试学院", "测试教研室", "测试岗位"))
+
+    def test_personal_hours_month_crossings_weekends_and_template_page_setup(self):
+        base = {"semester": "2025-2026-2", "employee_id": "1", "employee_name": "教师"}
+        months = [{**base, "college": "人工智能学院", "department": "大数据教研室", "month_key": month, "theory_hours": 0, "practice_hours": 0}
+                  for month in ("3月", "4月", "5月", "6-7月")]
+        events = [
+            {**base, "event_date": "2026-03-14", "academic_week": 1, "weekday": 6, "course": "课程A", "class_name": "班级A", "student_count": 50, "periods": "1-2", "hours": 2, "category": "theory", "source": "t"},
+            {**base, "event_date": "2026-04-07", "academic_week": 5, "weekday": 2, "course": "课程A", "class_name": "班级A", "student_count": 50, "periods": "3-4", "hours": 2, "category": "theory", "source": "t"},
+        ]
+        workbook = load_workbook(io.BytesIO(app.exact_personal_hours_xlsx("1", "教师", "2025-2026-2", months, events)))
+        march = workbook["3月"]
+        april = workbook["4月"]
+        self.assertEqual(march.page_setup.orientation, "portrait")
+        self.assertFalse(march.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertIn("A25:F25", {str(merged) for merged in march.merged_cells.ranges})
+        self.assertIn("3月9日--3月14日", [cell.value for cell in march[3] if isinstance(cell.value, str)])
+        self.assertTrue(any(cell.value == "1-2" for row in march.iter_rows(min_row=5, max_row=10) for cell in row))
+        self.assertEqual(april["H3"].value, "4月7日--4月10日（公选课开课）")
+
+    def test_personal_hours_accepts_august_first_week_and_uses_portrait_template(self):
+        base = {"semester": "2026-2027-1", "employee_id": "1", "employee_name": "教师"}
+        months = [{**base, "college": "人工智能学院", "department": "大数据教研室", "month_key": month, "theory_hours": 0, "practice_hours": 0}
+                  for month in ("9月", "10月", "11月", "12月", "1月")]
+        event = {**base, "event_date": "2026-08-31", "academic_week": 1, "weekday": 1, "course": "课程A", "class_name": "班级A", "student_count": 50, "periods": "1-2", "hours": 2, "category": "theory", "source": "t"}
+        workbook = load_workbook(io.BytesIO(app.exact_personal_hours_xlsx("1", "教师", "2026-2027-1", months, [event])))
+        september = workbook["9月"]
+        self.assertEqual(september.page_setup.orientation, "portrait")
+        self.assertIn("8月31日--9月4日", [cell.value for cell in september[3] if isinstance(cell.value, str)])
+        self.assertTrue(any(cell.value == "1-2" for row in september.iter_rows(min_row=5, max_row=10) for cell in row))
+
+    def test_teacher_profile_overrides_department_and_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_data = app.DATA
+            try:
+                app.DATA = Path(tmp)
+                (Path(tmp) / "teacher_profiles.json").write_text('{"1": {"department": "测试教研室", "post": "测试岗位"}}', encoding="utf-8")
+                profile = app.teacher_profile("1", "平台学院")
+                self.assertEqual(profile["college"], "平台学院")
+                self.assertEqual(profile["department"], "测试教研室")
+                self.assertEqual(profile["post"], "测试岗位")
+            finally:
+                app.DATA = old_data
+
+    def test_spring_holidays_are_term_specific_and_unknown_term_start_is_rejected(self):
+        self.assertTrue(app.is_spring_holiday(date(2026, 4, 6), "2025-2026-2"))
+        self.assertFalse(app.is_spring_holiday(date(2027, 4, 6), "2026-2027-2"))
+        with self.assertRaises(RuntimeError):
+            platform_sync.first_monday(2010, 1)
+
+    def test_practice_report_teacher_cell_supplies_instructor_count(self):
+        html = """
+        <table><tr>
+          <td>1</td><td>[C1]Python程序设计实战</td><td>技能训练</td><td>x</td><td>1</td>
+          <td>24大数据专1（夏）</td><td>47</td><td>[1]教师/[2]教师/[WP3]外聘</td>
+        </tr></table>
+        """
+        items = platform_sync.parse_practice(html, "2025-2026-2", "1", "教师")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["kind"], "training")
+        self.assertEqual(items[0]["instructors"], 2)
+
+    def test_schedule_theory_known_codes_drive_repeat_coefficient(self):
+        schedule_html = """
+        <div id="015">Python程序设计 考试 必修课 [4-20]周 1-2节 43 敏行楼6-103 本部（中心校区） 26大数据本2（春）</div>
+        <div id="015">Python程序设计 考试 必修课 [4-20]周 1-2节 42 敏行楼6-103 本部（中心校区） 26大数据本3（春）</div>
+        """
+        known = {"Python程序设计|26大数据本2（春）": "C2", "Python程序设计|26大数据本3（春）": "C3"}
+        items = platform_sync.parse_schedule_theory(schedule_html, "2026-2027-1", "1", "教师", known)
+        self.assertEqual([(item["course_code"], item["repeat_coeff"]) for item in items], [("C2", 1.0), ("C3", 1.0)])
+        self.assertEqual(app.known_codes_from_records([{"kind": "theory", "course": "Python程序设计", "class_name": "26大数据本2（春）", "course_code": "C2"}])["Python程序设计|26大数据本2（春）"], "C2")
 
 if __name__ == "__main__": unittest.main()

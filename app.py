@@ -26,6 +26,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from xml.etree import ElementTree as ET
 
+from tools.term_calendar import spring_holiday_dates
+
 
 ROOT = Path(sys.executable).resolve().parent.parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -275,16 +277,16 @@ def calculate(row: dict) -> dict:
         practice_hours = calculated_practice_hours(row, students, weeks, coeff, hours)
         if kind == "training":
             workload = coeff * students * weeks * enterprise / instructors
-            details = "系数 × 学生数 × 周数 × 校企系数 ÷ 指导教师数"
+            details = f"系数 × 学生数 × 周数 × 校企系数 ÷ 指导教师数（{instructors:g} 人）"
         elif kind == "internship":
             workload = coeff * students / instructors
-            details = "岗位实习系数 × 学生数 ÷ 指导教师数"
+            details = f"岗位实习系数 × 学生数 ÷ 指导教师数（{instructors:g} 人）"
         elif kind == "thesis":
             workload = coeff * students * (weeks if coeff < 1 and weeks else 1) / instructors
-            details = "毕业设计系数 × 学生数" + (" × 周数" if coeff < 1 and weeks else "")
+            details = "毕业设计系数 × 学生数" + (" × 周数" if coeff < 1 and weeks else "") + f" ÷ 指导教师数（{instructors:g} 人）"
         elif kind == "defense":
             workload = students / instructors
-            details = "答辩学生数 ÷ 指导教师数"
+            details = f"答辩学生数 ÷ 指导教师数（{instructors:g} 人）"
         elif kind == "social":
             workload = students * hours * (coeff or .02)
             details = "学生数 × 学时 × 社会实践系数"
@@ -394,6 +396,233 @@ def canonical_teacher_name(employee_id: str, fallback: str = "") -> str:
     return fallback or employee_id
 
 
+def number(value, default=0.0):
+    match = re.search(r"-?\d+(?:\.\d+)?", str(value or ""))
+    if not match:
+        return default
+    try:
+        return float(match.group())
+    except ValueError:
+        return default
+
+
+def normalize_name(value) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
+
+
+def school_teacher_count(value) -> int:
+    """Count school-side teachers in a [工号]姓名/[...] cell.
+
+    The template uses Q6=2 for a row with two numeric teacher ids and one
+    WP-prefixed external teacher; HY/WP/Y staff are not part of the school
+    workload denominator.
+    """
+    ids = re.findall(r"\[([^\]]+)\]", str(value or ""))
+    return max(1, sum(1 for teacher_id in ids if teacher_id.strip().isdigit()))
+
+
+def practice_label(item: dict) -> str:
+    kind = item.get("kind")
+    if kind == "training":
+        course = str(item.get("course") or "")
+        return "认知实习" if ("认知" in course or "认识" in course) else "集中实训"
+    return {
+        "internship": "岗位实习",
+        "thesis": "毕业论文",
+        "defense": "毕业论文",
+        "social": "社会实践",
+        "manual": "其他",
+    }.get(kind, kind or "")
+
+
+def theory_level(item: dict) -> str:
+    class_name = str(item.get("class_name") or "")
+    if "专升本" in class_name:
+        return "本科（专升本）"
+    base = "本科" if "本" in class_name else "专科"
+    exam = "春考" if "春" in class_name else "夏考" if "夏" in class_name else ""
+    return f"{base}（{exam}）" if exam else base
+
+
+def practice_level(item: dict) -> str:
+    class_name = str(item.get("class_name") or "")
+    if "专升本" in class_name:
+        return "两年制本科"
+    return "四年制本科" if "本" in class_name else "专科"
+
+
+def practice_items_from_rows(headers, rows, semester, employee_id, employee_name):
+    positions = {str(name).strip(): index for index, name in enumerate(headers) if name}
+
+    def get(row, name):
+        index = positions.get(name)
+        return row[index] if index is not None and index < len(row) and row[index] is not None else ""
+
+    items = []
+    marker = f"[{employee_id}]"
+    for row in rows:
+        teacher_cell = str(get(row, "指导教师"))
+        if marker not in teacher_cell:
+            continue
+        match = re.match(r"\[([^\]]+)\](.*)", str(get(row, "环节")).strip())
+        if not match:
+            continue
+        course_code, course = match.group(1).strip(), match.group(2).strip()
+        class_name = str(get(row, "班级名称")).strip()
+        if not course or not class_name:
+            continue
+        category = str(get(row, "环节类别")).strip()
+        combined = category + course
+        if "答辩" in course:
+            kind = "defense"
+        elif any(token in combined for token in ("认知实习", "认识实习", "技能", "实训", "实战")):
+            kind = "training"
+        elif "岗位实习" in combined or "实习" in category:
+            kind = "internship"
+        elif any(token in combined for token in ("毕业设计", "毕业论文")):
+            kind = "thesis"
+        elif any(token in combined for token in ("社会实践", "毕业教育", "劳动教育")):
+            kind = "social"
+        else:
+            kind = "manual"
+        if kind == "training":
+            practice_coeff = .5
+        elif kind == "internship":
+            practice_coeff = 4 if ("本" in class_name or "专升本" in class_name) else 3
+        elif kind == "thesis":
+            practice_coeff = 6 if ("本" in class_name or "专升本" in class_name) else .3
+        elif kind == "social":
+            practice_coeff = .02
+        else:
+            practice_coeff = 0
+        weeks = 0
+        for part in str(get(row, "周次")).replace("周", "").split(","):
+            part = part.strip()
+            if "-" in part:
+                left, right = part.split("-", 1)
+                if left.strip().isdigit() and right.strip().isdigit():
+                    weeks += max(0, int(right) - int(left) + 1)
+            elif part.isdigit():
+                weeks += 1
+        students = number(get(row, "学生人数"))
+        if kind == "training":
+            total_hours = weeks * 10
+        elif kind == "internship":
+            total_hours = weeks * students * .5
+        elif kind == "thesis":
+            total_hours = students * (6 if practice_coeff >= 1 else 3)
+        else:
+            total_hours = 0
+        items.append(validate_item({
+            "kind": kind,
+            "employee_id": employee_id,
+            "employee_name": employee_name,
+            "semester": semester,
+            "course": course,
+            "class_name": class_name,
+            "course_code": course_code,
+            "student_count": students,
+            "total_hours": total_hours,
+            "experiment_hours": 0,
+            "experiment_students": 0,
+            "category_coeff": 1,
+            "repeat_coeff": 1,
+            "course_coeff": 1,
+            "online_coeff": 1,
+            "practice_coeff": practice_coeff,
+            "weeks": weeks,
+            "instructors": school_teacher_count(teacher_cell),
+            "enterprise_coeff": 1,
+            "manual_workload": 0,
+            "source": "学校:实践教学安排表",
+        }))
+    return items
+
+
+def practice_items_from_template(semester, employee_id, employee_name):
+    match = re.fullmatch(r"(\d{4})-(\d{4})-([12])", semester or "")
+    if not match:
+        return []
+    short = f"{match.group(1)[2:]}-{match.group(2)[2:]}（{match.group(3)}）"
+    from openpyxl import load_workbook
+
+    for filename in ("决算工作量表模板.xlsx", "预算工作量表模板.xlsx"):
+        path = TEMPLATES / filename
+        if not path.is_file():
+            continue
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for sheet in workbook.worksheets:
+                if short in sheet.title and "实践教学安排表" in sheet.title:
+                    header = next(sheet.iter_rows(min_row=2, max_row=2, min_col=1, max_col=10, values_only=True), ())
+                    rows = list(sheet.iter_rows(min_row=3, min_col=1, max_col=10, values_only=True))
+                    return practice_items_from_rows(header, rows, semester, employee_id, employee_name)
+        finally:
+            workbook.close()
+    return []
+
+
+def enrich_practice_records(records, semester, employee_id, employee_name, template_items=None):
+    """Replace aggregated practice rows with the school's per-team arrangement.
+
+    The platform's teaching-schedule notes merge two thesis groups of the same
+    class into one row and do not expose each team's teacher count. The
+    school's practice-arrangement sheet has one row per team and the exact
+    [工号] names, so it is used for the matching class/kind pairs. Items that
+    are not in the sheet (e.g. an additional thesis-only record) are kept.
+    """
+    if template_items is None:
+        template_items = practice_items_from_template(semester, employee_id, employee_name)
+    if not template_items:
+        return records
+    covered = {(normalize_name(item.get("class_name")), item["kind"]) for item in template_items}
+    kept = [
+        item for item in records
+        if item["kind"] == "theory" or (normalize_name(item.get("class_name")), item["kind"]) not in covered
+    ]
+    return kept + template_items
+
+
+def teacher_profiles():
+    path = DATA / "teacher_profiles.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("teachers"), dict):
+            data = data["teachers"]
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def teacher_profile(employee_id, college=""):
+    profiles = teacher_profiles()
+    profile = profiles.get(str(employee_id)) if isinstance(profiles.get(str(employee_id)), dict) else {}
+    return {
+        "employee_id": str(employee_id),
+        "college": profile.get("college") or college or "人工智能学院",
+        "department": profile.get("department") or os.getenv("WORKCOUNT_TEACHER_DEPARTMENT", "大数据教研室"),
+        "post": profile.get("post") or os.getenv("WORKCOUNT_TEACHER_POST", "校内专任"),
+    }
+
+
+def teacher_identity(user):
+    monthly = user.get("monthly_data") or []
+    college = user.get("college") or (monthly[0].get("college", "") if monthly else "")
+    profile = teacher_profile(user["employee_id"], college)
+    return {"employee_id": user["employee_id"], "employee_name": user["employee_name"], **profile}
+
+
+def known_codes_from_records(records):
+    codes = {}
+    for item in records:
+        if item.get("kind") == "theory" and item.get("course_code"):
+            course = normalize_name(item.get("course"))
+            class_name = normalize_name(item.get("class_name"))
+            codes[f"{course}|{class_name}"] = item["course_code"]
+            codes.setdefault(course, item["course_code"])
+    return codes
+
+
 def sync_from_platform(payload: dict, persist: bool = False, progress_callback=None) -> dict:
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
@@ -402,7 +631,7 @@ def sync_from_platform(payload: dict, persist: bool = False, progress_callback=N
     if not username or (not password and not payload.get("cookies")):
         raise AppError("请输入平台账号和密码", "PLATFORM_CREDENTIALS_REQUIRED", 422)
     command = connector_command()
-    request = json.dumps({"username": username, "password": password, "employee_id": requested_id, "employee_name": requested_name, "semester": str(payload.get("semester") or ""), "cookies": payload.get("cookies") or []}, ensure_ascii=False) + "\n"
+    request = json.dumps({"username": username, "password": password, "employee_id": requested_id, "employee_name": requested_name, "semester": str(payload.get("semester") or ""), "cookies": payload.get("cookies") or [], "known_codes": payload.get("known_codes") or {}}, ensure_ascii=False) + "\n"
     try:
         proc = subprocess.Popen(
             command,
@@ -449,7 +678,15 @@ def sync_from_platform(payload: dict, persist: bool = False, progress_callback=N
     semesters = sorted(set(result.get("semesters", [])) | {x["semester"] for x in records})
     monthly_rows = [dict(row) for row in result.get("monthly_hours", [])]
     schedule_events = [dict(row) for row in result.get("schedule_events", [])]
-    public = {"employee_id": actual_id, "employee_name": actual_name, "semesters": semesters, "items": len(records), "monthly_rows": len(monthly_rows), "schedule_events": len(schedule_events)}
+    requested_semester = str(payload.get("semester") or "").strip()
+    if requested_semester:
+        records = enrich_practice_records(records, requested_semester, actual_id, actual_name)
+    college = str(result.get("college") or (monthly_rows[0].get("college", "") if monthly_rows else ""))
+    profile = teacher_profile(actual_id, college)
+    for row in monthly_rows:
+        row["college"] = profile["college"]
+        row["department"] = profile["department"]
+    public = {"employee_id": actual_id, "employee_name": actual_name, "college": profile["college"], "semesters": semesters, "items": len(records), "monthly_rows": len(monthly_rows), "schedule_events": len(schedule_events)}
     if persist:
         now = datetime.now(timezone.utc).isoformat()
         with db() as conn:
@@ -563,6 +800,7 @@ def start_login_job(payload: dict) -> str:
                 "employee_name": actual_name,
                 "expires": time.time() + SESSION_TTL,
                 "records": [], "monthly_data": [], "event_data": [], "semesters": [],
+                "college": "",
                 "available_semesters": sorted(set(catalog.get("semesters", [])), reverse=True),
                 "loaded_semesters": set(), "syncing": False, "sync_percent": 0, "sync_message": "请选择学期读取数据",
                 "platform_username": payload["username"], "platform_password": payload["password"],
@@ -591,7 +829,7 @@ def start_semester_sync(session: dict, semester: str) -> None:
     if semester not in session.get("available_semesters", []):
         raise AppError("该学期不在当前账号的青果学期列表中", "SEMESTER_NOT_AVAILABLE", 404)
     session.update({"syncing": True, "sync_percent": 3, "sync_message": f"正在准备读取 {semester_text(semester)}", "sync_error": None, "sync_result": None, "sync_semester": semester})
-    payload = {"username": session["platform_username"], "password": session["platform_password"], "cookies": session.get("platform_cookies") or [], "employee_id": session["employee_id"], "employee_name": "", "semester": semester}
+    payload = {"username": session["platform_username"], "password": session["platform_password"], "cookies": session.get("platform_cookies") or [], "employee_id": session["employee_id"], "employee_name": "", "semester": semester, "known_codes": known_codes_from_records(session.get("records", []))}
 
     def update_progress(percent: int, message: str) -> None:
         session["sync_percent"] = max(session.get("sync_percent", 0), min(99, percent)); session["sync_message"] = message
@@ -605,7 +843,7 @@ def start_semester_sync(session: dict, semester: str) -> None:
             session.setdefault("loaded_semesters", set()).add(semester)
             if result.get("platform_cookies"):
                 session["platform_cookies"] = result["platform_cookies"]
-            session.update({"employee_id": result["employee_id"], "employee_name": result["employee_name"], "syncing": False, "sync_percent": 100, "sync_message": f"{semester_text(semester)}更新完成", "sync_result": {key: result[key] for key in ("employee_id", "employee_name", "semesters", "items", "monthly_rows", "schedule_events")}})
+            session.update({"employee_id": result["employee_id"], "employee_name": result["employee_name"], "college": result.get("college", ""), "syncing": False, "sync_percent": 100, "sync_message": f"{semester_text(semester)}更新完成", "sync_result": {key: result[key] for key in ("employee_id", "employee_name", "college", "semesters", "items", "monthly_rows", "schedule_events") if key in result}})
         except Exception as exc:
             LOG.exception("semester platform sync failed")
             session.update({"syncing": False, "sync_error": str(exc), "sync_message": f"{semester_text(semester)}更新失败"})
@@ -896,14 +1134,9 @@ def is_fall_holiday(value):
     return (value.month == 10 and value.day <= 7) or (value.month == 1 and value.day <= 3)
 
 
-def is_spring_holiday(value):
-    """Spring filing calendar (2025-2026-2): Qingming, sports meet, Labour Day, Dragon Boat."""
-    return (
-        (value.month == 4 and 4 <= value.day <= 6)
-        or (value.month == 4 and value.day in (29, 30))
-        or (value.month == 5 and value.day <= 5)
-        or (value.month == 6 and 19 <= value.day <= 21)
-    )
+def is_spring_holiday(value, semester="2025-2026-2"):
+    """Term-specific spring filing calendar; never inherit another year's dates."""
+    return value in spring_holiday_dates(semester)
 
 
 def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher, events):
@@ -928,17 +1161,35 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     is_fall = semester.endswith("-1")
     year = int(semester[:4])
     if is_fall:
-        month_groups = (('9月', (9,), 0), ('10月', (10,), 0), ('11月', (11,), 0), ('12月', (12,), 0), ('1月', (1,), 1))
+        month_groups = (('9月', (8, 9), 0), ('10月', (10,), 0), ('11月', (11,), 0), ('12月', (12,), 0), ('1月', (1,), 1))
         holiday_filter, note_header_row, note_rows = is_fall_holiday, 22, (22, 23, 24)
-        allowed = {(year, 9), (year, 10), (year, 11), (year, 12), (year + 1, 1)}
+        allowed = {(year, 8), (year, 9), (year, 10), (year, 11), (year, 12), (year + 1, 1)}
         month_note = '秋季'
     else:
-        month_groups = (('3月', (3,), 1), ('4月', (4,), 1), ('5月', (5,), 1), ('6-7月', (6, 7), 1))
-        holiday_filter, note_header_row, note_rows = is_spring_holiday, 21, (21, 22, 23, 24, 25)
-        allowed = {(year + 1, m) for m in (3, 4, 5, 6, 7)}
+        month_groups = (('3月', (2, 3), 1), ('4月', (4,), 1), ('5月', (5,), 1), ('6-7月', (6, 7), 1))
+        holiday_filter, note_header_row, note_rows = (lambda day: is_spring_holiday(day, semester)), 21, (21, 22, 23, 24, 25)
+        allowed = {(year + 1, m) for m in (2, 3, 4, 5, 6, 7)}
         month_note = '春季'
 
     summary = workbook['表1-统计表']
+    template_layouts = {}
+    for sheet in workbook.worksheets:
+        if sheet is summary:
+            continue
+        template_layouts[sheet.title] = {
+            "widths": {
+                **{key: dim.width for key, dim in sheet.column_dimensions.items() if dim.width},
+                **{column: sheet.column_dimensions[column].width for column in ("A", "B", "C") if sheet.column_dimensions[column].width},
+            },
+            "heights": {row: dim.height for row, dim in sheet.row_dimensions.items() if dim.height},
+            "max_column": sheet.max_column,
+            "merges": [(merged.min_col, merged.min_row, merged.max_col, merged.max_row)
+                       for merged in sheet.merged_cells.ranges if merged.min_row >= 21 and merged.max_row <= 27],
+            "orientation": sheet.page_setup.orientation,
+            "fitToPage": sheet.sheet_properties.pageSetUpPr.fitToPage,
+            "fitToWidth": sheet.page_setup.fitToWidth,
+            "fitToHeight": sheet.page_setup.fitToHeight,
+        }
     for old in list(workbook.worksheets):
         if old is not summary:
             workbook.remove(old)
@@ -958,6 +1209,12 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     if any((d.year, d.month) not in allowed for d in grouped):
         raise AppError(f'{month_note}课表含本学期月份以外的授课日期，请核对月份', 'PERSONAL_CALENDAR_MISMATCH', 422)
 
+    def week_text(days):
+        label = f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日'
+        if not is_fall and semester == "2025-2026-2" and any(day.month == 4 and day.day == 7 for day in days):
+            label += "（公选课开课）"
+        return label
+
     monthly_columns = {}
     for name, months, offset in month_groups:
         ws = workbook.create_sheet(name)
@@ -968,7 +1225,14 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             for n in range(1, monthrange(y, m)[1] + 1):
                 day = datetime(y, m, n).date()
                 week = (day - start).days // 7 + 1 if start else 0
-                if not (1 <= week <= end_week and day.weekday() < 5) or holiday_filter(day):
+                primary_month = m in (9, 10, 11, 12, 1) if is_fall else m in (3, 4, 5, 6, 7)
+                if not (1 <= week <= end_week) or holiday_filter(day):
+                    continue
+                if not primary_month and day not in grouped:
+                    # February/August only appears when an actual class falls
+                    # in the part of the first week that crosses the month.
+                    continue
+                if day.weekday() >= 5 and day not in grouped:
                     continue
                 week_days[week].append(day)
         for d, day_events in grouped.items():
@@ -991,8 +1255,8 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             if len(days) > 1:
                 ws.merge_cells(start_row=3, start_column=first, end_row=3, end_column=col - 1)
                 ws.merge_cells(start_row=12, start_column=first, end_row=12, end_column=col - 1)
-            ws.cell(3, first, f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日')
-            ws.cell(12, first, f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日')
+            ws.cell(3, first, week_text(days))
+            ws.cell(12, first, week_text(days))
             ws.cell(3, col, chinese_week(week))
             ws.cell(12, col, chinese_week(week))
             ws.cell(4, col, '共多少节')
@@ -1052,7 +1316,7 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
         for i, width in {1: 16.68, 2: 17.5, 3: 5.39, monthly: 13.5, overall: 11.5}.items():
             ws.column_dimensions[letter(i)].width = width
         for _, days, subtotal in week_groups:
-            label = f'{days[0].month}月{days[0].day}日--{days[-1].month}月{days[-1].day}日'
+            label = week_text(days)
             need = sum(2 if ch > '\u2e80' else 1 for ch in label) + 2
             per = max(5.39, round(need / len(days) + 0.7, 1))
             for d in days:
@@ -1060,9 +1324,28 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
             ws.column_dimensions[letter(subtotal)].width = 9.39
         for row_index in range(1, 28):
             ws.row_dimensions[row_index].height = 53.0 if row_index == 4 else (18.0 if row_index in note_rows else 17.6)
-        ws.sheet_properties.pageSetUpPr.fitToPage = True
-        ws.page_setup.orientation = 'landscape'
-        ws.page_setup.fitToWidth = 1
+        layout = template_layouts.get(name) if not is_fall else template_layouts.get("3月")
+        if layout:
+            full_widths = (not is_fall) and ws.max_column == layout["max_column"]
+            for col_letter, width in layout["widths"].items():
+                if not full_widths and str(col_letter) not in ("A", "B", "C"):
+                    continue
+                ws.column_dimensions[str(col_letter)].width = width
+            for row_index, height in layout["heights"].items():
+                ws.row_dimensions[row_index].height = height
+            for min_col, min_row, max_col, max_row in layout["merges"]:
+                if is_fall and min_row < 27:
+                    continue
+                ws.merge_cells(start_row=min_row, start_column=min_col, end_row=max_row, end_column=max_col)
+            ws.page_setup.orientation = layout["orientation"] or "portrait"
+            ws.page_setup.fitToWidth = layout["fitToWidth"] or 1
+            ws.page_setup.fitToHeight = layout["fitToHeight"] or 1
+            ws.sheet_properties.pageSetUpPr.fitToPage = bool(layout["fitToPage"])
+        else:
+            ws.sheet_properties.pageSetUpPr.fitToPage = False
+            ws.page_setup.orientation = "portrait"
+            ws.page_setup.fitToWidth = 1
+            ws.page_setup.fitToHeight = 1
     if not is_fall:
         # Spring keeps the template summary skeleton (headers rows 2-4, data row
         # 5, sign-off row 17) and only fills identity plus month formulas; the
@@ -1134,7 +1417,7 @@ def fall_personal_hours(workbook, employee_id, employee_name, semester, teacher,
     return output.getvalue()
 
 
-def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: str, monthly_data: list[dict] | None = None, event_data: list[dict] | None = None) -> bytes:
+def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: str, monthly_data: list[dict] | None = None, event_data: list[dict] | None = None, teacher: dict | None = None) -> bytes:
     from openpyxl import load_workbook
     template = TEMPLATES / "个人学时统计表模板.xlsx"
     workbook = load_workbook(template)
@@ -1151,18 +1434,31 @@ def exact_personal_hours_xlsx(employee_id: str, employee_name: str, semester: st
     if not rows:
         raise AppError(f"{semester_text(semester)}没有从平台查询到该教师的个人学时数据", "SEMESTER_DATA_MISSING", 404)
     if semester.endswith("-1") or semester.endswith("-2"):
-        raw = fall_personal_hours(workbook, employee_id, employee_name, semester, dict(rows[0]), [dict(e) for e in event_rows])
+        teacher_info = dict(rows[0])
+        for key in ("college", "department", "post"):
+            if teacher and teacher.get(key):
+                teacher_info[key] = teacher[key]
+        raw = fall_personal_hours(workbook, employee_id, employee_name, semester, teacher_info, [dict(e) for e in event_rows])
         output = io.BytesIO(raw)
         return output.getvalue()
 
 
-def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str, semester: str) -> bytes:
+def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str, semester: str, events: list[dict] | None = None, teacher: dict | None = None) -> bytes:
     from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
     workbook = load_workbook(TEMPLATES / "决算工作量表模板.xlsx")
     theory = [item for item in items if item["kind"] == "theory"]
     practice = [item for item in items if item["kind"] != "theory"]
     term = semester_text(semester)
+    teacher = teacher or {}
+    college = teacher.get("college") or "人工智能学院"
+    department = teacher.get("department") or "大数据教研室"
+    post = teacher.get("post") or "校内专任"
+    event_weeks = {}
+    for event in events or []:
+        if event.get("semester") != semester:
+            continue
+        event_weeks.setdefault((event.get("course", ""), event.get("class_name", "")), set()).add(int(event.get("academic_week", 0) or 0))
 
     theory_ws = workbook["校内教师理论工作量"]
     theory_end = 4 + max(5, len(theory))
@@ -1202,12 +1498,15 @@ def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str,
         theory_ws.cell(index, 8).value = item["course"]
         theory_ws.cell(index, 9).value = item["course_code"]
         theory_ws.cell(index, 10).value = "/"
-        theory_ws.cell(index, 11).value = "人工智能学院"
+        theory_ws.cell(index, 11).value = college
         theory_ws.cell(index, 12).value = item["class_name"]
         theory_ws.cell(index, 13).value = item["student_count"]
         theory_ws.cell(index, 14).value = 0
+        theory_ws.cell(index, 15).value = theory_level(item)
         theory_ws.cell(index, 16).value = "否"
         theory_ws.cell(index, 17).value = item["student_count"]
+        weeks = len(event_weeks.get((item["course"], item["class_name"]), set())) or 16
+        theory_ws.cell(index, 18).value = int(round(float(item.get("total_hours") or 0) / weeks)) if weeks else 0
         theory_ws.cell(index, 19).value = item["total_hours"]
         theory_ws.cell(index, 20).value = item.get("experiment_students") or max(50, min(75, item["student_count"]))
         theory_ws.cell(index, 21).value = item["experiment_hours"]
@@ -1232,7 +1531,7 @@ def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str,
     if theory:
         theory_ws["AN5"] = "=" + "+".join(f"AL{x}" for x in range(5, 5 + len(theory)))
         theory_ws["AO5"] = "=" + "+".join(f"AM{x}" for x in range(5, 5 + len(theory)))
-    for col, value in [(1,"人工智能学院"),(2,"人工智能学院"),(3,"大数据教研室"),(4,employee_id),(5,employee_name),(6,"校内专任"),(7,"课堂教学")]: theory_ws.cell(5,col).value = value
+    for col, value in [(1,college),(2,college),(3,department),(4,employee_id),(5,employee_name),(6,post),(7,"课堂教学")]: theory_ws.cell(5,col).value = value
 
     practice_ws = workbook["实践工作量"]
     practice_end = 5 + max(6, len(practice))
@@ -1277,7 +1576,7 @@ def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str,
             target = practice_ws.cell(row, col)
             if target.__class__.__name__ != "MergedCell": target.value = None
     for index, item in enumerate(practice, 6):
-        practice_ws.cell(index, 7).value = {"training":"集中实训","internship":"岗位实习","thesis":"毕业论文","defense":"毕业论文","social":"社会实践","manual":"其他"}.get(item["kind"], item["kind"])
+        practice_ws.cell(index, 7).value = practice_label(item)
         practice_ws.cell(index, 8).value = item["course"]
         practice_ws.cell(index, 9).value = item["course_code"]
         practice_ws.cell(index, 10).value = item["class_name"]
@@ -1285,31 +1584,32 @@ def exact_workload_xlsx(items: list[dict], employee_id: str, employee_name: str,
             for col,val in [(11,item["practice_coeff"]),(12,item["student_count"]),(13,"否"),(14,item["student_count"]),(15,item["enterprise_coeff"]),(16,item["weeks"]),(17,item["instructors"])]: practice_ws.cell(index,col).value=val
             practice_ws.cell(index,18).value=f"=K{index}*N{index}*P{index}*O{index}/Q{index}"; practice_ws.cell(index,19).value=f"=P{index}*10"
         elif item["kind"] == "internship":
-            practice_ws.cell(index,20).value="本科" if item["practice_coeff"] >= 4 else "专科"
+            practice_ws.cell(index,20).value=practice_level(item)
             practice_ws.cell(index,21).value=item["practice_coeff"]
             practice_ws.cell(index,22).value=item["student_count"]
             practice_ws.cell(index,23).value=f"=U{index}*V{index}/{max(1, item['instructors'])}"
             practice_ws.cell(index,24).value=item["weeks"]
             practice_ws.cell(index,25).value=f"=X{index}*V{index}*0.5"
         elif item["kind"] == "thesis":
-            practice_ws.cell(index,26).value="本科" if item["practice_coeff"] >= 1 else "专科"; practice_ws.cell(index,27).value=item["practice_coeff"]; practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]; practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AND(AA{index}<1,AC{index}>0),AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
+            practice_ws.cell(index,26).value=practice_level(item); practice_ws.cell(index,27).value=item["practice_coeff"]; practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]; practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AND(AA{index}<1,AC{index}>0),AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
         elif item["kind"] == "defense":
             practice_ws.cell(index,33).value=item["course"]; practice_ws.cell(index,34).value=item["student_count"]; practice_ws.cell(index,35).value=item["instructors"]; practice_ws.cell(index,36).value=f"=AH{index}/AI{index}"
         elif item["kind"] == "social":
             practice_ws.cell(index,37).value=item["total_hours"]; practice_ws.cell(index,38).value=item["student_count"]; practice_ws.cell(index,39).value=item["practice_coeff"] or .02; practice_ws.cell(index,40).value=f"=AK{index}*AL{index}*AM{index}"
-    for col, value in [(1,"人工智能学院"),(2,"人工智能学院"),(3,"大数据教研室"),(4,employee_id),(5,employee_name),(6,"校内专任")]: practice_ws.cell(6,col).value = value
+    for col, value in [(1,college),(2,college),(3,department),(4,employee_id),(5,employee_name),(6,post)]: practice_ws.cell(6,col).value = value
+    practice_ws["A1"] = f"{term}实践教学工作量决算表"
     practice_ws["AO6"] = f"=SUM(S6:S{practice_end})+SUM(Y6:Y{practice_end})+SUM(AF6:AF{practice_end})+SUM(AK6:AK{practice_end})"
     practice_ws["AP6"] = f"=SUM(R6:R{practice_end})+SUM(W6:W{practice_end})+SUM(AE6:AE{practice_end})+SUM(AJ6:AJ{practice_end})+SUM(AN6:AN{practice_end})"
 
     total_ws = workbook["总工作量统计表"]
     total_ws["A1"] = f"山东工程职业技术大学{term}教师教学工作量决算统计表"
-    for cell_ref, value in {"B3":"人工智能学院","C3":"人工智能学院","D3":"大数据教研室","E3":employee_id,"F3":employee_name,"G3":"校内专任","H3":"='校内教师理论工作量'!AN5","I3":"='校内教师理论工作量'!AO5","J3":"='实践工作量'!AO6","K3":"='实践工作量'!AP6","L3":"=H3+J3","M3":"=I3+K3"}.items(): total_ws[cell_ref] = value
+    for cell_ref, value in {"B3":college,"C3":college,"D3":department,"E3":employee_id,"F3":employee_name,"G3":post,"H3":"='校内教师理论工作量'!AN5","I3":"='校内教师理论工作量'!AO5","J3":"='实践工作量'!AO6","K3":"='实践工作量'!AP6","L3":"=H3+J3","M3":"=I3+K3"}.items(): total_ws[cell_ref] = value
     workbook.calculation.fullCalcOnLoad = True; workbook.calculation.forceFullCalc = True
     validate_export_formulas(workbook)
     output = io.BytesIO(); workbook.save(output); return output.getvalue()
 
 
-def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, employee_name: str, semester: str) -> bytes:
+def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, employee_name: str, semester: str, teacher: dict | None = None) -> bytes:
     """Fill the supplied 2026-2027 budget workbook without changing its layout."""
     from openpyxl import load_workbook
     from openpyxl.utils import column_index_from_string
@@ -1319,6 +1619,10 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
     theory = [item for item in items if item["kind"] == "theory"]
     practice = [item for item in items if item["kind"] != "theory"]
     term_events = [event for event in events if event.get("semester") == semester]
+    teacher = teacher or {}
+    college = teacher.get("college") or "人工智能学院"
+    department = teacher.get("department") or "大数据教研室"
+    post = teacher.get("post") or "校内专任"
 
     def shift_merges(ws, insertion_row: int, amount: int) -> None:
         shifted = []
@@ -1360,7 +1664,7 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
         weekly = int(round(total_hours / weeks)) if weeks else 0
         adjustment = total_hours - weekly * weeks
         student_type = "专升本" if "专升本" in item["class_name"] else "本科" if "本" in item["class_name"] else "专科"
-        values = {6:"校内专任",7:"课堂教学",8:item["course"],9:item["course_code"],10:"/",11:"人工智能学院",12:item["class_name"],13:item["student_count"],14:student_type,15:"否",16:item["student_count"],17:weekly,18:weeks}
+        values = {6:post,7:"课堂教学",8:item["course"],9:item["course_code"],10:"/",11:college,12:item["class_name"],13:item["student_count"],14:student_type,15:"否",16:item["student_count"],17:weekly,18:weeks}
         for col, value in values.items(): theory_ws.cell(index, col).value = value
         if abs(adjustment) < 1e-9:
             theory_ws.cell(index,19).value=f"=Q{index}*R{index}"
@@ -1381,7 +1685,7 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
         theory_ws.cell(index,34).value=item["category_coeff"]; theory_ws.cell(index,35).value=item["online_coeff"]
         theory_ws.cell(index,36).value=f"=AE{index}*AF{index}*AG{index}*AH{index}*AI{index}"
         theory_ws.cell(index,37).value=f"=AJ{index}*AC{index}"; theory_ws.cell(index,38).value=f"=AC{index}+U{index}"; theory_ws.cell(index,39).value=f"=AA{index}+AK{index}"
-    for col, value in [(1,"人工智能学院"),(2,"人工智能学院"),(3,"大数据教研室"),(4,employee_id),(5,employee_name)]: theory_ws.cell(4,col).value=value
+    for col, value in [(1,college),(2,college),(3,department),(4,employee_id),(5,employee_name)]: theory_ws.cell(4,col).value=value
     theory_ws["AN4"] = f"=SUM(AL4:AL{theory_end})"; theory_ws["AO4"] = f"=SUM(AM4:AM{theory_end})"
 
     practice_ws = workbook["实践工作量"]
@@ -1408,16 +1712,16 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
             cell = practice_ws.cell(row, col)
             if cell.__class__.__name__ != "MergedCell": cell.value = None
     for index, item in enumerate(practice, 13):
-        practice_ws.cell(index,7).value={"training":"集中实训","internship":"岗位实习","thesis":"毕业论文","defense":"毕业论文","social":"社会实践","manual":"其他"}.get(item["kind"],item["kind"])
+        practice_ws.cell(index,7).value=practice_label(item)
         practice_ws.cell(index,8).value=item["course"]; practice_ws.cell(index,9).value=item["course_code"]; practice_ws.cell(index,10).value=item["class_name"]
         if item["kind"] == "training":
             for col,val in [(11,item["practice_coeff"]),(12,item["student_count"]),(13,"否"),(14,item["student_count"]),(15,item["enterprise_coeff"]),(16,item["weeks"]),(17,item["instructors"])]: practice_ws.cell(index,col).value=val
             practice_ws.cell(index,18).value=f"=K{index}*N{index}*P{index}*O{index}/Q{index}"; practice_ws.cell(index,19).value=f"=P{index}*10"
         elif item["kind"] == "internship":
-            practice_ws.cell(index,20).value="本科" if item["practice_coeff"] >= 4 else "专科"; practice_ws.cell(index,21).value=item["practice_coeff"]
+            practice_ws.cell(index,20).value=practice_level(item); practice_ws.cell(index,21).value=item["practice_coeff"]
             practice_ws.cell(index,22).value=item["student_count"]; practice_ws.cell(index,23).value=f"=U{index}*V{index}"; practice_ws.cell(index,24).value=item["weeks"]; practice_ws.cell(index,25).value=f"=X{index}*V{index}*0.5"
         elif item["kind"] == "thesis":
-            practice_ws.cell(index,26).value="本科" if item["practice_coeff"] >= 1 else "专科"; practice_ws.cell(index,27).value=item["practice_coeff"]
+            practice_ws.cell(index,26).value=practice_level(item); practice_ws.cell(index,27).value=item["practice_coeff"]
             practice_ws.cell(index,28).value=item["student_count"]; practice_ws.cell(index,29).value=item["weeks"]; practice_ws.cell(index,30).value=item["instructors"]
             practice_ws.cell(index,31).value=f"=AA{index}*AB{index}*IF(AND(AA{index}<1,AC{index}>0),AC{index},1)/AD{index}"; practice_ws.cell(index,32).value=f"=AB{index}*IF(AA{index}<1,3,6)"
         elif item["kind"] == "defense":
@@ -1426,13 +1730,13 @@ def exact_budget_xlsx(items: list[dict], events: list[dict], employee_id: str, e
         elif item["kind"] == "social":
             practice_ws.cell(index,37).value=item["total_hours"]; practice_ws.cell(index,38).value=item["student_count"]; practice_ws.cell(index,39).value=item["practice_coeff"] or .02
             practice_ws.cell(index,40).value=f"=AK{index}*AL{index}*AM{index}"
-    for col,value in [(1,"人工智能学院"),(2,"人工智能学院"),(3,"大数据教研室"),(4,employee_id),(5,employee_name),(6,"校内专任")]: practice_ws.cell(13,col).value=value
+    for col,value in [(1,college),(2,college),(3,department),(4,employee_id),(5,employee_name),(6,post)]: practice_ws.cell(13,col).value=value
     practice_ws["AU13"] = f"=SUM(S13:S{practice_end})+SUM(Y13:Y{practice_end})+SUM(AF13:AF{practice_end})+SUM(AK13:AK{practice_end})+SUM(AT13:AT{practice_end})"
     practice_ws["AV13"] = f"=SUM(R13:R{practice_end})+SUM(W13:W{practice_end})+SUM(AE13:AE{practice_end})+SUM(AJ13:AJ{practice_end})+SUM(AN13:AN{practice_end})+SUM(AS13:AS{practice_end})"
     practice_ws["A1"] = f"{semester_text(semester)}实践教学工作量预算表"
 
     total_ws = workbook["总工作量统计表"]
-    for cell_ref,value in {"B2":"人工智能学院","C2":"人工智能学院","D2":"大数据教研室","E2":employee_id,"F2":employee_name,"G2":"校内专任","H2":"='校内教师理论工作量'!AN4","I2":"='实践工作量'!AU13","J2":"='校内教师理论工作量'!AO4","K2":"='实践工作量'!AV13","L2":"=SUM(J2:K2)"}.items(): total_ws[cell_ref]=value
+    for cell_ref,value in {"B2":college,"C2":college,"D2":department,"E2":employee_id,"F2":employee_name,"G2":post,"H2":"='校内教师理论工作量'!AN4","I2":"='实践工作量'!AU13","J2":"='校内教师理论工作量'!AO4","K2":"='实践工作量'!AV13","L2":"=SUM(J2:K2)"}.items(): total_ws[cell_ref]=value
     workbook.calculation.fullCalcOnLoad = True; workbook.calculation.forceFullCalc = True
     validate_export_formulas(workbook)
     output=io.BytesIO(); workbook.save(output); return output.getvalue()
@@ -1596,7 +1900,7 @@ class Handler(SimpleHTTPRequestHandler):
             term_items = [calculate(dict(item)) for item in user.get("records", []) if item.get("semester") == semester]
             if not term_items:
                 raise AppError(f"{semester_text(semester)}没有从平台查询到该教师的工作量数据", "SEMESTER_DATA_MISSING", 404)
-            raw = exact_workload_xlsx(term_items, employee_id, employee_name, semester)
+            raw = exact_workload_xlsx(term_items, employee_id, employee_name, semester, user.get("event_data", []), teacher_identity(user))
             self.send_response(200); self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); self.send_header("Content-Disposition", "attachment; filename=workload-formulas.xlsx"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         if path == "/api/export-budget.xlsx" and self.command == "GET":
             if user.get("syncing"): raise AppError("青果数据仍在更新，请等待进度完成后再生成预算表", "SYNC_IN_PROGRESS", 409)
@@ -1605,7 +1909,7 @@ class Handler(SimpleHTTPRequestHandler):
             if semester not in user.get("loaded_semesters", set()): raise AppError("请先点击“查询并计算”读取该学期青果数据", "SEMESTER_NOT_LOADED", 409)
             term_items = [dict(item) for item in user.get("records", []) if item.get("semester") == semester]
             if not term_items: raise AppError(f"{semester_text(semester)}没有从青果查询到预算数据", "SEMESTER_DATA_MISSING", 404)
-            raw = exact_budget_xlsx(term_items, user.get("event_data", []), user["employee_id"], user["employee_name"], semester)
+            raw = exact_budget_xlsx(term_items, user.get("event_data", []), user["employee_id"], user["employee_name"], semester, teacher_identity(user))
             self.send_response(200); self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); self.send_header("Content-Disposition", "attachment; filename=workload-budget.xlsx"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         if path == "/api/export-personal-hours.xlsx" and self.command == "GET":
             if user.get("syncing"): raise AppError("青果数据仍在更新，请等待进度完成后再生成个人学时", "SYNC_IN_PROGRESS", 409)
@@ -1614,7 +1918,7 @@ class Handler(SimpleHTTPRequestHandler):
             employee_name = user["employee_name"]
             semester = query.get("semester", ["2025-2026-2"])[0]
             if semester not in user.get("loaded_semesters", set()): raise AppError("请先点击“查询并计算”读取该学期青果数据", "SEMESTER_NOT_LOADED", 409)
-            raw = exact_personal_hours_xlsx(employee_id, employee_name, semester, user.get("monthly_data", []), user.get("event_data", []))
+            raw = exact_personal_hours_xlsx(employee_id, employee_name, semester, user.get("monthly_data", []), user.get("event_data", []), teacher_identity(user))
             self.send_response(200); self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); self.send_header("Content-Disposition", "attachment; filename=personal-hours-formulas.xlsx"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         if path.startswith("/api/"):
             raise AppError("接口不存在", "NOT_FOUND", 404)

@@ -13,6 +13,11 @@ from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
+try:  # imported as tools.platform_sync
+    from .term_calendar import TERM_STARTS, first_monday, month_bucket, month_key_for_date, spring_holiday_dates
+except ImportError:  # run directly as tools/platform_sync.py
+    from term_calendar import TERM_STARTS, first_monday, month_bucket, month_key_for_date, spring_holiday_dates
+
 try:
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options as ChromeOptions
@@ -112,16 +117,6 @@ def start_browser(progress_callback=None):
             errors.append(f"{browser}: {detail}")
     raise chrome_start_error(RuntimeError("；".join(errors)))
 
-# Teaching week 1 is shared by every teacher. Keep confirmed school-calendar
-# dates here instead of guessing from the first Monday in March/September.
-TERM_STARTS = {
-    (2024, 0): date(2024, 9, 2),
-    (2024, 1): date(2025, 2, 24),
-    (2025, 0): date(2025, 9, 1),
-    (2025, 1): date(2026, 3, 9),
-    (2026, 0): date(2026, 8, 31),
-}
-
 # Qingguo publishes the schedule for National Day week as if classes ran
 # normally, but the 10/1-10/7 holiday has no lessons. Drop those days at the
 # source so personal-hours sheets and event-based statistics stay truthful.
@@ -198,6 +193,17 @@ def num(value, default=0.0):
     except Exception: return default
 
 
+def numeric_teacher_count(value):
+    """Count school-side teachers in a [id]name/[id]name cell.
+
+    HY/WP/Y-prefixed staff are external/enterprise teachers and are not part
+    of the school's Q/AD denominator; the template's Q6=2 for a three-name
+    row (two numeric ids + one WP id) confirms this rule.
+    """
+    ids = re.findall(r"\[([^\]]+)\]", str(value or ""))
+    return max(1, sum(1 for teacher_id in ids if teacher_id.strip().isdigit()))
+
+
 def parse_theory(html, semester, employee_id, employee_name):
     items=[]; repeats=Counter(); warnings=[]
     for row in table_rows(html):
@@ -238,14 +244,16 @@ def parse_practice(html, semester, employee_id, employee_name):
         match=re.match(r"\[([^]]+)\](.*)", row[1]);
         if not match: continue
         code, course=match.group(1).strip(),match.group(2).strip(); category=row[2]; weeks=num(row[4]); people=num(row[6]); cls=row[5]
-        kind="training" if any(x in category+course for x in ("技能","实训","实战","认识实习")) else "internship" if "实习" in course else "thesis" if any(x in course for x in ("毕业设计","毕业论文")) else "manual"
+        kind="training" if any(x in category+course for x in ("技能","实训","实战","认识实习","认知实习")) else "internship" if "实习" in course else "thesis" if any(x in course for x in ("毕业设计","毕业论文")) else "manual"
         coeff=.5 if kind=="training" else (4 if ("本" in cls or "专升本" in cls) else 3) if kind=="internship" else (6 if "本" in cls else .3) if kind=="thesis" else 0
         hours=(weeks*10 if kind=="training" else weeks*people*.5 if kind=="internship"
                else people*(6 if coeff>=1 else 3) if kind=="thesis" else 0)
+        teacher_cell=next((value for value in row if f"[{employee_id}]" in str(value or "")), "")
+        instructors=numeric_teacher_count(teacher_cell) if teacher_cell else 1
         items.append({"kind":kind,"employee_id":employee_id,"employee_name":employee_name,"semester":semester,"course":course,
           "class_name":cls,"course_code":code,"student_count":people,"total_hours":hours,"experiment_hours":0,
           "experiment_students":0,"category_coeff":1,"repeat_coeff":1,"course_coeff":1,"online_coeff":1,
-          "practice_coeff":coeff,"weeks":weeks,"instructors":1,"enterprise_coeff":1,"manual_workload":0,
+          "practice_coeff":coeff,"weeks":weeks,"instructors":instructors,"enterprise_coeff":1,"manual_workload":0,
           "source":"平台:指导实践环节"})
     return items
 
@@ -261,25 +269,6 @@ def week_numbers(spec, parity=""):
     if "单" in parity: result=[x for x in result if x%2]
     if "双" in parity: result=[x for x in result if not x%2]
     return sorted(set(result))
-
-
-def first_monday(year, term):
-    key=(int(year),int(term))
-    if key in TERM_STARTS: return TERM_STARTS[key]
-    start=date(year,9,1) if int(term)==0 else date(year+1,3,1)
-    # Fall terms can start in the final days of August. Unknown terms retain a
-    # deterministic calendar fallback until their official date is added.
-    return start-timedelta(days=start.weekday()) if int(term)==0 else start+timedelta(days=(7-start.weekday())%7)
-
-
-def month_bucket(year, term, week):
-    d=first_monday(year,term)+timedelta(days=(week-1)*7)
-    return month_key_for_date(d, term)
-
-
-def month_key_for_date(value, term):
-    if int(term)==0: return "9月" if value.month in (8,9) else "10月" if value.month==10 else "11月" if value.month==11 else "12-1月"
-    return "3月" if value.month in (2,3) else "4月" if value.month==4 else "5月" if value.month==5 else "6-7月"
 
 
 def parse_schedule_hours(html, year, term):
@@ -300,7 +289,7 @@ def parse_schedule_hours(html, year, term):
     return monthly, notes
 
 
-def parse_schedule_theory(html, semester, employee_id, employee_name):
+def parse_schedule_theory(html, semester, employee_id, employee_name, known_codes=None):
     parser=TextBlocks(); parser.feed(html); grouped={}; seen=set()
     lines=[line.strip() for block in parser.blocks for line in block.splitlines() if line.strip() and len(line.strip()) < 500]
     for text in lines:
@@ -318,11 +307,17 @@ def parse_schedule_theory(html, semester, employee_id, employee_name):
         key=(course,class_name); record=grouped.setdefault(key,{"hours":0.0,"experiment":0.0,"people":people})
         record["hours"]+=hours; record["people"]=max(record["people"],people)
         if any(k in tail.group(2) for k in ("实验室","机房","实训室","计算中心","算力中心")): record["experiment"]+=hours
-    items=[]; repeats=Counter()
+    items=[]; repeats=Counter(); known_codes=known_codes or {}
+    def code_for(course, class_name):
+        clean_course=re.sub(r"\s+","",course or "")
+        clean_class=re.sub(r"\s+","",class_name or "")
+        return known_codes.get(f"{clean_course}|{clean_class}") or known_codes.get(clean_course) or ""
     for (course,class_name),data in grouped.items():
-        repeat=1.0 if repeats[course]==0 else .9; repeats[course]+=1; people=data["people"]
+        code=code_for(course,class_name)
+        repeat_key=(code,course) if code else course
+        repeat=1.0 if repeats[repeat_key]==0 else .9; repeats[repeat_key]+=1; people=data["people"]
         items.append({"kind":"theory","employee_id":employee_id,"employee_name":employee_name,"semester":semester,"course":course,
-          "class_name":class_name,"course_code":"","student_count":people,"total_hours":data["hours"],"experiment_hours":data["experiment"],
+          "class_name":class_name,"course_code":code,"student_count":people,"total_hours":data["hours"],"experiment_hours":data["experiment"],
           "experiment_students":max(50,min(75,people)),"category_coeff":1.2 if ("本" in class_name or "专升本" in class_name) else 1,
           "repeat_coeff":repeat,"course_coeff":1,"online_coeff":1,"practice_coeff":0,"weeks":0,"instructors":1,
           "enterprise_coeff":1,"manual_workload":0,"source":"平台:教学安排"})
@@ -354,13 +349,9 @@ def parse_schedule_events(html, year, term, employee_id, employee_name):
                 # The school calendar note also suspends teaching on New Year's
                 # Day (Jan 1-3); Qingguo kept publishing the Friday lesson.
                 if event_date.month == 1 and event_date.day <= 3: continue
-                # The school's 2025-26 spring filing calendar explicitly suspends
-                # teaching for Qingming, sports days/Labour Day and Dragon Boat.
-                if semester == "2025-2026-2" and (
-                    date(2026, 4, 4) <= event_date <= date(2026, 4, 6)
-                    or date(2026, 4, 29) <= event_date <= date(2026, 5, 5)
-                    or date(2026, 6, 19) <= event_date <= date(2026, 6, 21)
-                ):
+                # The school-calendar list is term-specific. Other springs do
+                # not inherit 2026's Qingming/Labour/Dragon-Boat dates.
+                if event_date in spring_holiday_dates(semester):
                     continue
                 key=(week,weekday,data["course"],data["class_name"],data["periods"])
                 if key in seen: continue
@@ -597,6 +588,7 @@ def main():
     request=json.loads(sys.stdin.readline()); username=str(request.get("username","")).strip(); password=str(request.get("password", "")); cookies=request.get("cookies") or []
     mode=str(request.get("mode") or "sync")
     requested_semester=str(request.get("semester") or "").strip()
+    extra_known_codes={str(k):str(v) for k,v in (request.get("known_codes") or {}).items() if v}
     employee_id=str(request.get("employee_id") or username).strip(); employee_name=str(request.get("employee_name","")).strip()
     if not username or (not password and not cookies): raise RuntimeError("平台账号和密码不能为空")
     if mode == "catalog": progress(5,"正在启动青果登录组件")
@@ -680,14 +672,17 @@ def main():
             semester=semester_key(year,term); month_values,notes=parse_schedule_hours(html,year,term)
             if semester not in theory_semesters:
                 # The timetable page carries no course codes, so borrow them by
-                # course name from the theory-task rows captured in this same
-                # sync (other semesters were fetched too); codes are stable
-                # across terms for the same course.
-                known_codes={re.sub(r"\s+","",x["course"]):x["course_code"] for x in items
-                             if x["kind"]=="theory" and x.get("course_code")}
-                fallback=parse_schedule_theory(html,semester,employee_id,employee_name)
-                for item in fallback:
-                    item["course_code"]=known_codes.get(re.sub(r"\s+","",item["course"]),"")
+                # course/class from theory-task rows in this sync and from the
+                # server session's previously loaded terms. If neither has a
+                # code, the field stays blank and is visibly incomplete.
+                known_codes=dict(extra_known_codes)
+                for x in items:
+                    if x["kind"]=="theory" and x.get("course_code"):
+                        clean_course=re.sub(r"\s+","",x["course"])
+                        clean_class=re.sub(r"\s+","",x.get("class_name",""))
+                        known_codes.setdefault(f"{clean_course}|{clean_class}",x["course_code"])
+                        known_codes.setdefault(clean_course,x["course_code"])
+                fallback=parse_schedule_theory(html,semester,employee_id,employee_name,known_codes)
                 items.extend(fallback)
             term_events=parse_schedule_events(html,year,term,employee_id,employee_name); schedule_events.extend(term_events)
             event_monthly=defaultdict(lambda:[0.0,0.0])
@@ -698,7 +693,7 @@ def main():
             expected=("9月","10月","11月","12-1月") if term==0 else ("3月","4月","5月","6-7月")
             for key in expected:
                 theory,practice=event_monthly[key]
-                monthly_rows.append({"semester":semester,"employee_id":employee_id,"employee_name":employee_name,"college":college,"department":"大数据教研室","month_key":key,"theory_hours":theory,"practice_hours":practice})
+                monthly_rows.append({"semester":semester,"employee_id":employee_id,"employee_name":employee_name,"college":college,"department":os.getenv("WORKCOUNT_TEACHER_DEPARTMENT","大数据教研室"),"month_key":key,"theory_hours":theory,"practice_hours":practice})
             extend_unique_practice(items,parse_note_items(notes,semester,employee_id,employee_name))
         progress(98,"正在整理工作量和个人学时数据")
         print(json.dumps({"employee_id":employee_id,"employee_name":employee_name,"college":college,"items":items,"monthly_hours":monthly_rows,"schedule_events":schedule_events,"semesters":[semester_key(*x) for x in schedules],"cookies":session_cookies(driver)},ensure_ascii=False))
