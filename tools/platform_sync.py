@@ -591,9 +591,12 @@ def open_schedule_page(driver):
 
 
 def open_schedule_page_for_value(driver, value, label):
-    """Open the schedule page and select a known semester without waiting for
-    the platform's asynchronously populated dropdown. The report itself still
-    waits for its own content."""
+    """Open the schedule page and select a known semester.
+
+    Wait briefly for the requested option so its real platform label is used
+    by the report readiness check; fall back to a constructed option if the
+    page has not populated the dropdown yet.
+    """
     url=BASE+"/wjstgdfw/jxap.jxapb.html?menucode=T20201"
     def form_ready(current):
         try:
@@ -610,6 +613,27 @@ def open_schedule_page_for_value(driver, value, label):
     except Exception:
         driver.get(url)
         WebDriverWait(driver,10).until(form_ready,"青果教学安排页面的查询表单未在 10 秒内加载完成")
+    def option_ready(current):
+        try:
+            for option in Select(current.find_element(By.ID,"xnxq")).options:
+                if option.get_attribute("value")==value:
+                    text=option.text.strip()
+                    if text:
+                        return (value,text)
+            return False
+        except Exception:
+            return False
+    try:
+        found=WebDriverWait(driver,12).until(
+            option_ready,
+            "青果教学安排页面未在 12 秒内返回所选学期，请稍后重试",
+        )
+        label=found[1]
+    except Exception:
+        # The page may still be populating its dropdown; the report query only
+        # needs the value, so add a stable fallback option with the label we
+        # constructed from the requested semester.
+        pass
     driver.execute_script(
         """
         const s=document.getElementById('xnxq');
@@ -668,11 +692,11 @@ def wait_report_text(driver, expected_text="", timeout=20, message="", require_t
         try:
             return bool(current.execute_script(
                 r"""
-                const body = document.body;
-                const text = body ? (body.innerText || '') : '';
-                const compact = text.replace(/\s+/g, '');
-                if (document.readyState !== 'complete') return false;
-                if (arguments[1] && !text.includes('教师：')) return false;
+                const root = document.documentElement;
+                const html = root ? (root.outerHTML || '') : '';
+                const compact = html.replace(/\s+/g, '');
+                if (document.readyState === 'loading') return false;
+                if (arguments[1] && !html.includes('教师：')) return false;
                 return arguments[0] === '' || compact.includes(arguments[0]);
                 """,
                 expected, bool(require_teacher),
@@ -689,12 +713,16 @@ def wait_report_text(driver, expected_text="", timeout=20, message="", require_t
 def read_report_frame(driver, frame_id="frmReport", expected_text="", timeout=20):
     """Wait for the report iframe body, not merely for the iframe element."""
     WebDriverWait(driver,timeout).until(EC.frame_to_be_available_and_switch_to_it((By.ID,frame_id)))
-    return wait_report_text(
-        driver,
-        expected_text,
-        timeout,
-        f"青果报表页面（{frame_id}）未在 {timeout} 秒内加载完成，请稍后重试",
-    )
+    try:
+        return wait_report_text(
+            driver,
+            expected_text,
+            timeout,
+            f"青果报表页面（{frame_id}）未在 {timeout} 秒内加载完成，请稍后重试",
+        )
+    except Exception:
+        save_login_debug(driver,f"report-{frame_id}")
+        raise
 
 
 def extend_unique_practice(items, additions):
