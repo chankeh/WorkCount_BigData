@@ -35,9 +35,9 @@ except ModuleNotFoundError:  # Parsing and workbook tests do not need a browser.
 
 
 BASE = "https://qgjw.suet.edu.cn"
-LOGIN_FORM_TIMEOUT = 25
-LOGIN_RESPONSE_TIMEOUT = 35
-SESSION_PROBE_TIMEOUT = 15
+LOGIN_FORM_TIMEOUT = 30
+LOGIN_RESPONSE_TIMEOUT = 40
+SESSION_PROBE_TIMEOUT = 20
 LOGIN_ATTEMPTS = 2
 
 
@@ -454,7 +454,10 @@ def login(driver, username, password):
 def _login_once(driver, username, password):
     driver.get(BASE+"/cas/login.action")
     wait=WebDriverWait(driver,LOGIN_FORM_TIMEOUT)
-    wait.until(EC.presence_of_element_located((By.ID,"username")))
+    wait.until(
+        EC.presence_of_element_located((By.ID,"username")),
+        f"青果登录页未在 {LOGIN_FORM_TIMEOUT} 秒内加载出账号输入框，请确认浏览器能正常访问青果平台后重试",
+    )
     install_login_observer(driver)
     driver.find_element(By.ID,"username1").click(); driver.find_element(By.ID,"username").send_keys(username)
     driver.find_element(By.ID,"password1").click(); driver.find_element(By.ID,"password").send_keys(password)
@@ -538,20 +541,58 @@ def semester_options(driver, timeout=12):
             return values or False
         except Exception:
             return False
-    return WebDriverWait(driver,timeout).until(read_options)
+    return WebDriverWait(driver,timeout).until(
+        read_options,
+        f"青果教学安排页面的学期下拉框未在 {timeout} 秒内加载完成，请确认浏览器能正常访问 qgjw.suet.edu.cn 后重试",
+    )
 
 
 def open_schedule_page(driver):
     """Open the semester selector directly; retain the old homepage warm-up only as fallback."""
     url=BASE+"/wjstgdfw/jxap.jxapb.html?menucode=T20201"
-    driver.get(url)
     try:
-        return semester_options(driver,8)
-    except Exception:
-        driver.get(BASE+"/frame/homes.action")
-        driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
         driver.get(url)
         return semester_options(driver,15)
+    except Exception:
+        try:
+            driver.get(BASE+"/frame/homes.action")
+            driver.execute_async_script("const d=arguments[arguments.length-1];fetch('/wjstgdfw/jxap.jxapb.html?menucode=T20201',{credentials:'same-origin'}).then(r=>d(r.status)).catch(e=>d(0));")
+            driver.get(url)
+            return semester_options(driver,25)
+        except Exception as exc:
+            raise RuntimeError(
+                "登录成功，但青果“教学安排”页面的学期下拉框加载超时；"
+                "请确认浏览器能正常打开 https://qgjw.suet.edu.cn 后重试"
+            ) from exc
+
+
+def theory_semester_options(driver):
+    """Read the available semesters from the teacher-task page (more stable than schedule)."""
+    driver.get(BASE+"/frame/jw/teacherstudentmenu.jsp?menucode=T201")
+    WebDriverWait(driver,20).until(
+        lambda current: current.execute_script("return typeof switchMenu === 'function'"),
+        "青果教师任务页面未在 20 秒内加载完成，请确认能访问青果平台后重试",
+    )
+    time.sleep(2)
+    WebDriverWait(driver,20).until(
+        EC.frame_to_be_available_and_switch_to_it("frame_1"),
+        "青果教师任务页面未在 20 秒内加载出 frame_1，请稍后重试",
+    )
+    try:
+        WebDriverWait(driver,15).until(
+            EC.presence_of_element_located((By.ID,"sel_xnxq")),
+            "青果理论任务页面的学期下拉框未在 15 秒内加载完成，请稍后重试",
+        )
+        options=[
+            (option.get_attribute("value"),option.text.strip())
+            for option in Select(driver.find_element(By.ID,"sel_xnxq")).options
+            if option.get_attribute("value")
+        ]
+    finally:
+        driver.switch_to.default_content()
+    if not options:
+        raise RuntimeError("青果教师任务页面没有返回可用学期，请稍后重试")
+    return options
 
 
 def read_report_frame(driver, frame_id="frmReport", expected_text="", timeout=20):
@@ -564,7 +605,10 @@ def read_report_frame(driver, frame_id="frmReport", expected_text="", timeout=20
         if len(html)<5000 or "教师：" not in html: return False
         if expected and expected not in compact: return False
         return html
-    return WebDriverWait(driver,timeout).until(loaded)
+    return WebDriverWait(driver,timeout).until(
+        loaded,
+        f"青果报表页面（{frame_id}）未在 {timeout} 秒内加载完成，请稍后重试",
+    )
 
 
 def extend_unique_practice(items, additions):
@@ -606,7 +650,7 @@ def main():
             print(json.dumps({"employee_id":employee_id,"employee_name":employee_name or employee_id,"authenticated":True},ensure_ascii=False))
             return
         progress(55 if mode == "catalog" else 10,"账号验证成功，正在读取可用学期")
-        available_options=open_schedule_page(driver)
+        available_options=theory_semester_options(driver) if mode == "catalog" else open_schedule_page(driver)
         if mode == "catalog":
             progress(95,f"已读取 {len(available_options)} 个可用学期")
             print(json.dumps({"employee_id":employee_id,"employee_name":employee_name or employee_id,"college":"","semesters":[semester_key(*map(int,value.split(","))) for value,_ in available_options],"cookies":session_cookies(driver)},ensure_ascii=False))
@@ -698,7 +742,13 @@ def main():
         progress(98,"正在整理工作量和个人学时数据")
         print(json.dumps({"employee_id":employee_id,"employee_name":employee_name,"college":college,"items":items,"monthly_hours":monthly_rows,"schedule_events":schedule_events,"semesters":[semester_key(*x) for x in schedules],"cookies":session_cookies(driver)},ensure_ascii=False))
     finally:
-        password=""; driver.quit()
+        password=""
+        try:
+            driver.quit()
+        except Exception as exc:
+            # A ChromeDriver/quit timeout must not overwrite an already printed
+            # successful catalog/sync JSON response.
+            sys.stderr.write(f"platform browser quit warning: {str(exc)[:300]}\n")
 
 
 if __name__=="__main__":

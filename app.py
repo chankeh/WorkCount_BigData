@@ -92,6 +92,19 @@ def connector_result(stdout: str, stderr: str, returncode: int, fallback: str) -
     return result
 
 
+def friendly_platform_error(error, fallback="青果页面加载超时或未返回结果，请确认浏览器能正常访问青果平台后重试"):
+    text = str(error or "").strip()
+    if not text or text in {"Message:", "Message: None"} or text.startswith("Message:\n") or text.startswith("Message: None\n"):
+        return fallback
+    return text
+
+
+def log_connector_stderr(prefix: str, stderr: str) -> None:
+    for line in (stderr or "").splitlines():
+        if line.strip() and not line.startswith("PROGRESS "):
+            LOG.warning("%s: %s", prefix, line.strip())
+
+
 def session_cookie(token: str, max_age: int) -> str:
     secure = "; Secure" if SECURE_COOKIES else ""
     return f"workcount_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
@@ -663,11 +676,9 @@ def sync_from_platform(payload: dict, persist: bool = False, progress_callback=N
         password = ""
         request = ""
     result = connector_result(stdout, stderr, proc.returncode, "平台连接器未能正常启动")
+    log_connector_stderr("platform connector", stderr)
     if proc.returncode or result.get("error"):
-        raise AppError(result.get("error") or "平台同步失败", "PLATFORM_SYNC_FAILED", 502)
-    for line in (stderr or "").splitlines():
-        if line.strip():
-            LOG.warning("platform connector: %s", line.strip())
+        raise AppError(friendly_platform_error(result.get("error"), "青果平台同步失败，请稍后重试"), "PLATFORM_SYNC_FAILED", 502)
     actual_id = str(result.get("employee_id") or "").strip()
     actual_name = str(result.get("employee_name") or "").strip()
     if requested_id and actual_id and requested_id != actual_id:
@@ -726,8 +737,9 @@ def authenticate_platform(payload: dict) -> dict:
         password = ""
         request = ""
     result = connector_result(proc.stdout, proc.stderr, proc.returncode, "平台登录组件未能正常启动")
+    log_connector_stderr("platform auth", proc.stderr)
     if proc.returncode or result.get("error") or not result.get("authenticated"):
-        raise AppError(result.get("error") or "平台账号验证失败", "PLATFORM_LOGIN_FAILED", 401)
+        raise AppError(friendly_platform_error(result.get("error"), "平台账号验证失败"), "PLATFORM_LOGIN_FAILED", 401)
     return result
 
 
@@ -766,8 +778,9 @@ def platform_catalog(payload: dict, progress_callback=None) -> dict:
     finally:
         password=""; request=""
     result = connector_result(stdout, stderr, proc.returncode, "平台登录组件未能正常启动")
+    log_connector_stderr("platform catalog", stderr)
     if proc.returncode or result.get("error"):
-        raise AppError(result.get("error") or "平台登录失败", "PLATFORM_LOGIN_FAILED", 401)
+        raise AppError(friendly_platform_error(result.get("error"), "平台登录失败"), "PLATFORM_LOGIN_FAILED", 401)
     if not result.get("semesters"):
         raise AppError("青果已登录，但未能读取学期列表，请稍后重试", "PLATFORM_SEMESTERS_EMPTY", 502)
     return result
@@ -1930,6 +1943,7 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             return self.route()
         except AppError as exc:
+            LOG.warning("request failed: %s %s", exc.code, exc.message)
             self.send_json({"error": {"code": exc.code, "message": exc.message, "request_id": self.request_id}}, exc.status)
         except Exception:
             LOG.exception("unhandled request error")

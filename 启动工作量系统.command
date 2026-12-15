@@ -26,7 +26,7 @@ if curl --silent --fail --max-time 1 http://127.0.0.1:8765/health >/dev/null; th
   exit 0
 fi
 
-"./WorkCountServer/WorkCountServer" &
+"./WorkCountServer/WorkCountServer" > >(tee -a "$PWD/data/server.log") 2>&1 &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true' EXIT INT TERM
 

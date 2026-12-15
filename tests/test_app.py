@@ -91,7 +91,7 @@ class CalculationTests(unittest.TestCase):
 
         class Wait:
             def __init__(self, driver, timeout): self.driver = driver
-            def until(self, predicate): return predicate(self.driver)
+            def until(self, predicate, message=None): return predicate(self.driver)
 
         class Conditions:
             @staticmethod
@@ -131,7 +131,7 @@ class CalculationTests(unittest.TestCase):
             calls = 0
 
             def __init__(self, driver, timeout): self.driver = driver
-            def until(self, predicate):
+            def until(self, predicate, message=None):
                 Wait.calls += 1
                 if Wait.calls == 2:
                     raise platform_sync.TimeoutException("slow JavaScript redirect")
@@ -168,7 +168,7 @@ class CalculationTests(unittest.TestCase):
 
         class Wait:
             def __init__(self, driver, timeout): self.driver = driver; self.timeout = timeout
-            def until(self, predicate):
+            def until(self, predicate, message=None):
                 if self.timeout == platform_sync.SESSION_PROBE_TIMEOUT:
                     self.driver.current_url = platform_sync.BASE + "/cas/login.action"
                     return False
@@ -552,5 +552,9 @@ class CalculationTests(unittest.TestCase):
         items = platform_sync.parse_schedule_theory(schedule_html, "2026-2027-1", "1", "教师", known)
         self.assertEqual([(item["course_code"], item["repeat_coeff"]) for item in items], [("C2", 1.0), ("C3", 1.0)])
         self.assertEqual(app.known_codes_from_records([{"kind": "theory", "course": "Python程序设计", "class_name": "26大数据本2（春）", "course_code": "C2"}])["Python程序设计|26大数据本2（春）"], "C2")
+
+    def test_friendly_platform_error_replaces_bare_selenium_timeout(self):
+        self.assertIn("加载超时", app.friendly_platform_error("Message:"))
+        self.assertEqual(app.friendly_platform_error("青果平台提示：账号或密码有误!"), "青果平台提示：账号或密码有误!")
 
 if __name__ == "__main__": unittest.main()
