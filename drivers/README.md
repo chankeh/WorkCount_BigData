@@ -8,8 +8,10 @@ Manager (network) when the installed browser does not match.
 | Browser | Version | Driver |
 | --- | --- | --- |
 | Chrome | 159.0.8154.107 | Chrome for Testing `chromedriver-win64` |
+| Chrome | 158.0.8127.107 | Chrome for Testing `chromedriver-win64` |
 | Chrome | 156.0.8078.80 | Chrome for Testing `chromedriver-win64` |
 | Edge | 159.0.4402.55 | Microsoft Edge WebDriver `edgedriver_win64` |
+| Edge | 158.0.4370.61 | Microsoft Edge WebDriver `edgedriver_win64` |
 | Edge | 156.0.4314.140 | Microsoft Edge WebDriver `edgedriver_win64` (Extended Stable) |
 
 Sources:

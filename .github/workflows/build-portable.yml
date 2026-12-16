@@ -41,6 +41,7 @@ jobs:
           if ($connectorJson.error -notmatch '平台账号和密码不能为空') { throw "Windows connector smoke test failed: $connectorResult" }
           $global:LASTEXITCODE = 0
           $env:SE_OFFLINE = 'true'
+          $env:WORKCOUNT_BUNDLED_ONLY = 'true'
           Push-Location './release/WorkCount-Windows-x64'
           try {
             $browserCheck = & './PlatformConnector/PlatformConnector.exe' --check-browser
@@ -51,6 +52,7 @@ jobs:
           } finally {
             Pop-Location
             Remove-Item Env:SE_OFFLINE -ErrorAction SilentlyContinue
+            Remove-Item Env:WORKCOUNT_BUNDLED_ONLY -ErrorAction SilentlyContinue
           }
           $env:WORKCOUNT_DB = Join-Path $env:RUNNER_TEMP 'portable-smoke.db'
           $server = Start-Process -FilePath './release/WorkCount-Windows-x64/WorkCountServer/WorkCountServer.exe' -PassThru -NoNewWindow

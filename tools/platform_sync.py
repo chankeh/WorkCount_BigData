@@ -54,7 +54,7 @@ def configure_stdio():
 def chrome_start_error(exc):
     detail=re.sub(r"\s+"," ",str(exc)).strip()
     if os.name == "nt":
-        hint=("无法启动浏览器登录组件。请确认已安装 Chrome 或 Edge。Windows 包已自带 159/156 版"
+        hint=("无法启动浏览器登录组件。请确认已安装 Chrome 或 Edge。Windows 包已自带 159/158/156 版"
               "ChromeDriver 和 EdgeDriver；若浏览器版本不同，首次运行需联网获取匹配驱动，"
               "也可用 WORKCOUNT_CHROMEDRIVER 或 WORKCOUNT_EDGEDRIVER 手动指定驱动路径")
     else:
@@ -144,7 +144,9 @@ def start_browser(progress_callback=None):
 
     errors = []
     for browser, binary in candidates:
-        attempts = bundled_driver_candidates(browser) + [("联网驱动", "")]
+        attempts = bundled_driver_candidates(browser)
+        if not os.getenv("WORKCOUNT_BUNDLED_ONLY"):
+            attempts = attempts + [("联网驱动", "")]
         for label, driver_path in attempts:
             if progress_callback:
                 progress_callback(8, f"正在启动 {browser} 登录组件（{label}）")

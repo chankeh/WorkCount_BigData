@@ -50,6 +50,7 @@ class CalculationTests(unittest.TestCase):
             driver_root = root / "drivers" / "windows-x64"
             files = {
                 "chromedriver-159": "chromedriver.exe",
+                "chromedriver-158": "chromedriver.exe",
                 "chromedriver-156": "chromedriver.exe",
                 "msedgedriver-159": "msedgedriver.exe",
                 "msedgedriver-156": "msedgedriver.exe",
@@ -66,6 +67,7 @@ class CalculationTests(unittest.TestCase):
             self.assertEqual(candidates[0], ("手动指定驱动", str(manual)))
             self.assertEqual([value for _, value in candidates[1:]], [
                 str(driver_root / "chromedriver-159" / "chromedriver.exe"),
+                str(driver_root / "chromedriver-158" / "chromedriver.exe"),
                 str(driver_root / "chromedriver-156" / "chromedriver.exe"),
             ])
             edge = platform_sync.bundled_driver_candidates("Edge", {}, root=root, is_windows=True)
