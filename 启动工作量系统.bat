@@ -9,7 +9,7 @@ set "WORKCOUNT_PORT=8765"
 set "WORKCOUNT_DB=%CD%\data\workcount.db"
 if not exist data mkdir data
 
-start "工作量系统服务（关闭此窗口即停止）" "%CD%\WorkCountServer\WorkCountServer.exe"
+start "工作量系统服务（关闭此窗口即停止）" cmd /k ""%CD%\WorkCountServer\WorkCountServer.exe" >> "%CD%\data\server.log" 2>&1"
 powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 30;$i++){try{$r=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8765/ready' -TimeoutSec 2; if($r.StatusCode -eq 200){$ok=$true;break}}catch{}; Start-Sleep -Seconds 1}; if($ok){Start-Process 'http://127.0.0.1:8765/'}else{Write-Host '启动失败：请检查程序文件、三个模板和 8765 端口'; Read-Host '按回车键关闭'}"
 exit /b
 

@@ -17,7 +17,7 @@ python3 app.py
 
 macOS Apple Silicon 的压缩包在 `release/WorkCount-macOS-arm64.zip`，解压整个文件夹后双击“启动工作量系统.command”。Windows x64 的完整包生成后解压并双击“启动工作量系统.bat”。在 macOS Intel 上应使用 `WorkCount-macOS-x86_64.zip`，不要混用 CPU 架构。
 
-每台电脑须事先安装最新版 Google Chrome 或 Microsoft Edge，首次运行青果连接器可能需要访问网络获取匹配的浏览器驱动；还须能直接访问青果平台。Windows 会优先使用 Chrome，启动失败时自动回退到 Edge。启动入口仅监听本机的 `127.0.0.1:8765`，关闭服务窗口即停止服务。详见包内的“离线使用说明.txt”。
+每台电脑须事先安装 Google Chrome 或 Microsoft Edge，并能直接访问青果平台。Windows 会优先使用 Chrome，启动失败时自动回退到 Edge。Windows 包自带 159/156 版 ChromeDriver 和 EdgeDriver，连接器先试内置驱动，浏览器版本不匹配时才联网获取；若学校网络拦截驱动下载，可把驱动放到程序目录 `drivers/windows-x64`，或设置 `WORKCOUNT_CHROMEDRIVER` / `WORKCOUNT_EDGEDRIVER`。启动入口仅监听本机的 `127.0.0.1:8765`，关闭服务窗口即停止服务。详见包内的“离线使用说明.txt”。
 
 本机重建 Apple Silicon 包：`bash tools/build_mac.sh`。Windows 和 Intel Mac 二进制由 `.github/workflows/build-portable.yml` 手动构建；工作流产物不含私有 Excel 模板，不是完整可用包。Windows 下载后运行 `python3 tools/assemble_ci_package.py 不含模板的ZIP Windows-x64`；Intel Mac 下载到 `release/ci-artifacts/macos-intel/` 后运行 `bash tools/assemble_mac_intel.sh`。完整包会在本机加入三个原模板，切勿公开发布。
 
@@ -43,7 +43,8 @@ macOS Apple Silicon 的压缩包在 `release/WorkCount-macOS-arm64.zip`，解压
 
 - 登录界面的红字如果是中文具体提示，按提示检查网络或稍后重试；如果是 `Message:` 这类裸英文，说明青果页面等待超时。
 - 登录时只读取身份和学期列表，使用教师任务页面的学期下拉框；实际读取教学安排、理论任务、实践环节时还会再访问相应报表页面。
-- macOS 启动窗口会把服务端日志追加写入 `data/server.log`；Windows 批处理暂只写启动窗口。报障时请附最后几行错误。
+- macOS 启动窗口会把服务端日志追加写入 `data/server.log`；Windows 批处理现在也追加到 `data\server.log`。报障时请附最后几行错误。
+- Windows 若报 Chrome/Edge 驱动失败，把 `启动工作量系统.bat` 窗口或 `data\server.log` 里“Chrome（内置驱动 159）”等几行一起发出；程序会依次尝试内置 159、内置 156 和联网驱动。
 - 青果账号本身能否登录，请先用 Chrome 直接打开 `https://qgjw.suet.edu.cn` 验证；程序不保存密码。
 
 ## 部署到公网

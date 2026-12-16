@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 Copy-Item -Recurse -Force "$buildRoot\dist\WorkCountServer" $output
 Copy-Item -Recurse -Force "$buildRoot\dist\PlatformConnector" $output
 Copy-Item -Recurse -Force "$base\static" $output
+if (Test-Path (Join-Path $base 'drivers')) { Copy-Item -Recurse -Force (Join-Path $base 'drivers') $output }
 Copy-Item -Force "$base\启动工作量系统.bat", "$base\离线使用说明.txt" $output
 New-Item -ItemType Directory -Force -Path "$output\templates" | Out-Null
 Compress-Archive -Path $output -DestinationPath "$base\release\WorkCount-Windows-x64-no-templates.zip" -Force

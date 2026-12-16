@@ -44,6 +44,34 @@ class CalculationTests(unittest.TestCase):
             ("Edge", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
         ])
 
+    def test_windows_bundled_drivers_prefer_manual_and_newest_versions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            driver_root = root / "drivers" / "windows-x64"
+            files = {
+                "chromedriver-159": "chromedriver.exe",
+                "chromedriver-156": "chromedriver.exe",
+                "msedgedriver-159": "msedgedriver.exe",
+                "msedgedriver-156": "msedgedriver.exe",
+            }
+            for directory, filename in files.items():
+                path = driver_root / directory / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"driver")
+            manual = root / "custom-chromedriver.exe"
+            manual.write_bytes(b"driver")
+            candidates = platform_sync.bundled_driver_candidates(
+                "Chrome", {"WORKCOUNT_CHROMEDRIVER": str(manual)}, root=root, is_windows=True
+            )
+            self.assertEqual(candidates[0], ("手动指定驱动", str(manual)))
+            self.assertEqual([value for _, value in candidates[1:]], [
+                str(driver_root / "chromedriver-159" / "chromedriver.exe"),
+                str(driver_root / "chromedriver-156" / "chromedriver.exe"),
+            ])
+            edge = platform_sync.bundled_driver_candidates("Edge", {}, root=root, is_windows=True)
+            self.assertEqual([label for label, _ in edge], ["内置驱动 159", "内置驱动 156"])
+            self.assertEqual(platform_sync.bundled_driver_candidates("Chrome", {}, root=root, is_windows=False), [])
+
     def test_qingguo_session_cookie_is_restored_without_second_login(self):
         class Driver:
             current_url = ""

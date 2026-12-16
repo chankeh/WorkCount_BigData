@@ -21,14 +21,16 @@ except ImportError:  # run directly as tools/platform_sync.py
 try:
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options as ChromeOptions
+    from selenium.webdriver.chrome.service import Service as ChromeService
     from selenium.webdriver.common.by import By
     from selenium.webdriver.edge.options import Options as EdgeOptions
+    from selenium.webdriver.edge.service import Service as EdgeService
     from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.support import expected_conditions as EC
     from selenium.webdriver.support.ui import Select
     from selenium.webdriver.support.ui import WebDriverWait
 except ModuleNotFoundError:  # Parsing and workbook tests do not need a browser.
-    webdriver = ChromeOptions = EdgeOptions = By = EC = Select = WebDriverWait = None
+    webdriver = ChromeOptions = EdgeOptions = ChromeService = EdgeService = By = EC = Select = WebDriverWait = None
 
     class TimeoutException(Exception):
         pass
@@ -51,7 +53,13 @@ def configure_stdio():
 
 def chrome_start_error(exc):
     detail=re.sub(r"\s+"," ",str(exc)).strip()
-    hint="无法启动浏览器登录组件。请确认已安装最新版 Chrome 或 Edge；首次运行还需联网获取匹配的驱动"
+    if os.name == "nt":
+        hint=("无法启动浏览器登录组件。请确认已安装 Chrome 或 Edge。Windows 包已自带 159/156 版"
+              "ChromeDriver 和 EdgeDriver；若浏览器版本不同，首次运行需联网获取匹配驱动，"
+              "也可用 WORKCOUNT_CHROMEDRIVER 或 WORKCOUNT_EDGEDRIVER 手动指定驱动路径")
+    else:
+        hint=("无法启动浏览器登录组件。请确认已安装最新版 Chrome；首次运行还需联网获取匹配的驱动，"
+              "也可用 WORKCOUNT_CHROMEDRIVER 手动指定驱动路径")
     return RuntimeError(f"{hint}。{detail[:400]}" if detail else hint)
 
 
@@ -75,6 +83,37 @@ def windows_browser_candidates(environ=None, isfile=os.path.isfile):
     return found
 
 
+def bundled_driver_candidates(browser, environ=None, root=None, is_windows=None):
+    """Return manual and bundled driver paths, newest version first.
+
+    Selenium Manager needs network access to fetch a matching driver. School
+    PCs often can reach the school site but not the driver CDNs, so the
+    Windows package carries drivers for the current and extended-stable
+    browser versions. A manual environment variable always wins.
+    """
+    environ = environ or os.environ
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    found = []
+    variable = "WORKCOUNT_CHROMEDRIVER" if browser == "Chrome" else "WORKCOUNT_EDGEDRIVER"
+    manual = str(environ.get(variable, "")).strip()
+    if manual and os.path.isfile(manual):
+        found.append(("手动指定驱动", manual))
+    if not is_windows:
+        return found
+    root = Path(root) if root is not None else Path.cwd()
+    prefix = "chromedriver" if browser == "Chrome" else "msedgedriver"
+    executable = prefix + ".exe"
+    base = root / "drivers" / "windows-x64"
+    for path in sorted(base.glob(f"{prefix}-*/{executable}"), reverse=True):
+        label = path.parent.name.split("-", 1)[-1]
+        found.append((f"内置驱动 {label}", str(path)))
+    flat = base / executable
+    if flat.is_file():
+        found.append(("内置驱动", str(flat)))
+    return found
+
+
 def browser_options(options_class, binary=""):
     options = options_class()
     if binary:
@@ -87,14 +126,17 @@ def browser_options(options_class, binary=""):
 
 
 def start_browser(progress_callback=None):
-    """Start an installed browser, falling back to Edge on Windows."""
+    """Start an installed browser, trying bundled drivers before Selenium Manager."""
     configured = os.getenv("WORKCOUNT_CHROME_BINARY", "")
+    configured_edge = os.getenv("WORKCOUNT_EDGE_BINARY", "")
     candidates = []
     if configured and os.path.isfile(configured):
         candidates.append(("Chrome", configured))
-    elif os.name == "nt":
+    if configured_edge and os.path.isfile(configured_edge):
+        candidates.append(("Edge", configured_edge))
+    if not candidates and os.name == "nt":
         candidates.extend(windows_browser_candidates())
-    else:
+    elif not candidates:
         default_mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         candidates.append(("Chrome", default_mac if os.path.isfile(default_mac) else ""))
     if not candidates:
@@ -102,19 +144,25 @@ def start_browser(progress_callback=None):
 
     errors = []
     for browser, binary in candidates:
-        if progress_callback:
-            progress_callback(8, f"正在启动 {browser} 登录组件")
-        try:
-            if browser == "Edge":
-                driver = webdriver.Edge(options=browser_options(EdgeOptions, binary))
-            else:
-                driver = webdriver.Chrome(options=browser_options(ChromeOptions, binary))
-            driver.set_page_load_timeout(60)
-            driver.set_script_timeout(30)
-            return driver
-        except Exception as exc:
-            detail = re.sub(r"\s+", " ", str(exc)).strip()[:240]
-            errors.append(f"{browser}: {detail}")
+        attempts = bundled_driver_candidates(browser) + [("联网驱动", "")]
+        for label, driver_path in attempts:
+            if progress_callback:
+                progress_callback(8, f"正在启动 {browser} 登录组件（{label}）")
+            try:
+                if browser == "Edge":
+                    options = browser_options(EdgeOptions, binary)
+                    service = EdgeService(executable_path=driver_path) if driver_path else None
+                    driver = webdriver.Edge(service=service, options=options) if service else webdriver.Edge(options=options)
+                else:
+                    options = browser_options(ChromeOptions, binary)
+                    service = ChromeService(executable_path=driver_path) if driver_path else None
+                    driver = webdriver.Chrome(service=service, options=options) if service else webdriver.Chrome(options=options)
+                driver.set_page_load_timeout(60)
+                driver.set_script_timeout(30)
+                return driver
+            except Exception as exc:
+                detail = re.sub(r"\s+", " ", str(exc)).strip()[:240]
+                errors.append(f"{browser}（{label}）: {detail}")
     raise chrome_start_error(RuntimeError("；".join(errors)))
 
 # Qingguo publishes the schedule for National Day week as if classes ran
@@ -905,7 +953,32 @@ def main():
             sys.stderr.write(f"platform browser quit warning: {str(exc)[:300]}\n")
 
 
-if __name__=="__main__":
-    try: main()
+def check_browser():
+    """Small no-login smoke test used by the Windows CI build."""
+    configure_stdio()
+    driver = None
+    try:
+        driver = start_browser()
+        capabilities = driver.capabilities or {}
+        print(json.dumps({
+            "browser": capabilities.get("browserName"),
+            "version": capabilities.get("browserVersion"),
+        }, ensure_ascii=False))
     except Exception as exc:
-        print(json.dumps({"error":str(exc)},ensure_ascii=False)); sys.exit(1)
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        sys.exit(1)
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+
+
+if __name__=="__main__":
+    if "--check-browser" in sys.argv:
+        check_browser()
+    else:
+        try: main()
+        except Exception as exc:
+            print(json.dumps({"error":str(exc)},ensure_ascii=False)); sys.exit(1)
